@@ -1,0 +1,40 @@
+years,name,new,start,end,window_years,visible_years_with_fade_out,posted_start,posted_end,posted_window_years,changed
+1906,Début de l'immatriculation au Québec,False,1906.0,1910.0,4.0,4.6,1906.0,1910.0,4.0,False
+1908,Ford modèle T,False,1908.0,1912.0,4.0,4.6,1908.0,1912.0,4.0,False
+1912,Naufrage du Titanic,False,1912.0,1916.0,4.0,4.6,1912.0,1916.0,4.0,False
+1914–1918,Première Guerre mondiale,False,1914.0,1919.0,5.0,5.6,1914.0,1919.0,5.0,False
+1917,Révolution russe,False,1917.0,1921.0,4.0,4.6,1917.0,1921.0,4.0,False
+1918,Grippe espagnole,False,1918.0,1922.0,4.0,4.6,1918.0,1922.0,4.0,False
+1924,Ouverture du Forum de Montréal,False,1924.0,1928.0,4.0,4.6,1924.0,1928.0,4.0,False
+1929,Krach boursier,False,1929.0,1933.0,4.0,4.6,1929.0,1933.0,4.0,False
+1930,Ouverture du pont Jacques-Cartier,False,1930.0,1934.0,4.0,4.6,1930.0,1934.0,4.0,False
+1931,Jardin botanique de Montréal,False,1931.0,1935.0,4.0,4.6,1931.0,1935.0,4.0,False
+1939–1945,Seconde Guerre mondiale,False,1939.0,1946.0,7.0,7.6,1939.0,1946.0,7.0,False
+1952,La télévision arrive à Montréal,False,1952.0,1956.0,4.0,4.6,1952.0,1956.0,4.0,False
+1955,Émeute Maurice Richard,False,1955.0,1958.8,3.8,4.4,1955.0,1959.0,4.0,True
+1958,Ouverture de l'autoroute des Laurentides,True,1958.0,1961.4,3.4,4.0,,,,True
+1959,Derniers tramways à Montréal,False,1959.0,1963.0,4.0,4.6,1959.0,1963.0,4.0,False
+1959,Ouverture de l'autoroute Métropolitaine,True,1959.4,1963.4,4.0,4.6,,,,True
+1962,Ouverture du pont Champlain,False,1962.0,1966.0,4.0,4.6,1962.0,1966.0,4.0,False
+1966,Ouverture du métro de Montréal,False,1966.0,1968.4,2.4,3.0,1966.0,1970.0,4.0,True
+1967,Expo 67,False,1967.0,1971.0,4.0,4.6,1967.0,1971.0,4.0,False
+1967,"Décarie, Bonaventure et pont-tunnel La Fontaine",True,1967.4,1971.4,4.0,4.6,,,,True
+1969,Premier alunissage habité,False,1969.0,1973.0,4.0,4.6,1969.0,1973.0,4.0,False
+1973,Choc pétrolier,False,1973.0,1977.0,4.0,4.6,1973.0,1977.0,4.0,False
+1975,Ouverture de l'autoroute Chomedey (A-13),True,1975.0,1979.0,4.0,4.6,,,,True
+1976,Jeux olympiques de Montréal,False,1976.0,1980.0,4.0,4.6,1976.0,1980.0,4.0,False
+1980,Référendum québécois,False,1980.0,1984.0,4.0,4.6,1980.0,1984.0,4.0,False
+1987,Signature du Protocole de Montréal,False,1987.0,1991.0,4.0,4.6,1987.0,1991.0,4.0,False
+1993,Le Canadien remporte la coupe Stanley,False,1993.0,1997.0,4.0,4.6,1993.0,1997.0,4.0,False
+1995,Référendum québécois,False,1995.0,1999.0,4.0,4.6,1995.0,1999.0,4.0,False
+1998,Crise du verglas,False,1998.0,2002.0,4.0,4.6,1998.0,2002.0,4.0,False
+2001,Attentats du 11 septembre,False,2001.0,2005.0,4.0,4.6,2001.0,2005.0,4.0,False
+2002,Fusions municipales,False,2002.0,2006.0,4.0,4.6,2002.0,2006.0,4.0,False
+2006,Défusions,False,2006.0,2010.0,4.0,4.6,2006.0,2010.0,4.0,False
+2009,Lancement de BIXI,False,2009.0,2011.8,2.8,3.4,2009.0,2013.0,4.0,True
+2011,Ouverture du pont de l'A-25 vers Laval,True,2011.0,2014.4,3.4,4.0,,,,True
+2012,Grève étudiante,False,2012.0,2016.0,4.0,4.6,2012.0,2016.0,4.0,False
+2012,Achèvement de l'autoroute 30,True,2012.4,2016.4,4.0,4.6,,,,True
+2015–2020,Reconstruction de l'échangeur Turcot,False,2015.0,2021.0,6.0,6.6,2015.0,2021.0,6.0,False
+2020,Pandémie de COVID-19,False,2020.0,2024.0,4.0,4.6,2020.0,2024.0,4.0,False
+2023,Mise en service du REM,False,2023.0,2027.0,4.0,4.6,2023.0,2027.0,4.0,False

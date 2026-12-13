@@ -1,0 +1,441 @@
+/* Cars in Greater Montréal, 1899–2025.
+   Sober: the video's palette, the system's fonts, no decoration.
+   The map fills the window; the panels lie over it.
+   Narrow windows (a phone held upright): the header across the top, the
+   legend and the controls across the bottom.
+   Wide windows: the header and the legend in a column on the left, the
+   controls along the bottom of the map. */
+
+:root {
+    --ink: #222222;
+    --muted: #555555;
+    --panel: rgba(255, 255, 255, 0.94);
+    --rule: #cfcfcf;
+    --dark: #3a3a3a;
+    --navy: #1b3a6b;
+    --outside: #f4ecdc;
+    /* the strips of the window the panels cover; written by the app */
+    --gmv-left: 0px;
+    --gmv-top: 0px;
+    --gmv-bottom: 0px;
+    --side: 366px;
+}
+
+html,
+body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: var(--outside);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.3;
+    -webkit-text-size-adjust: 100%;
+}
+
+p,
+h1,
+ul {
+    margin: 0;
+    padding: 0;
+}
+
+.app {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+}
+
+.map {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+    outline: none;
+}
+
+.map:active {
+    cursor: grabbing;
+}
+
+.panel {
+    box-sizing: border-box;
+    background: var(--panel);
+}
+
+/* ---------------------------------------------------------------- header */
+
+.header {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 7px;
+    border-bottom: 1px solid var(--rule);
+}
+
+.title-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.header h1 {
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: 0;
+}
+
+.lang {
+    flex: none;
+    min-width: 40px;
+    min-height: 30px;
+    padding: 2px 8px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: #ffffff;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.year-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 2px;
+}
+
+.year {
+    font-size: 21px;
+    font-weight: 650;
+    white-space: nowrap;
+}
+
+.end-of {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--muted);
+}
+
+.year-number,
+.count {
+    font-variant-numeric: tabular-nums;
+}
+
+.count {
+    font-size: 21px;
+    font-weight: 650;
+    min-height: 1.3em;
+}
+
+.count-label {
+    font-size: 11.5px;
+    color: var(--muted);
+    text-align: right;
+    min-height: 1.3em;
+}
+
+.status {
+    margin-top: 3px;
+    font-size: 12px;
+    /* room for the longest status line, so that the panel keeps its height */
+    min-height: 3.9em;
+}
+
+/* ---------------------------------------------------------------- bottom */
+
+.bottom {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    pointer-events: none;
+}
+
+.bottom > * {
+    pointer-events: auto;
+}
+
+.legend {
+    padding: 6px 12px 5px;
+    border-top: 1px solid var(--rule);
+    font-size: 11.5px;
+}
+
+.legend-fixed {
+    font-weight: 600;
+}
+
+.legend-classes {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px 12px;
+    margin-top: 2px;
+    /* two lines on a narrow window, whatever the year */
+    min-height: 2.6em;
+    align-content: flex-start;
+}
+
+.legend-classes li {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.swatch {
+    display: inline-block;
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+}
+
+.legend-fuel {
+    color: var(--muted);
+    min-height: 2.6em;
+}
+
+.scale-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px 7px;
+    margin-top: 3px;
+}
+
+.scale-bar {
+    display: inline-block;
+    box-sizing: border-box;
+    height: 6px;
+    border: 1.5px solid var(--dark);
+    border-top: none;
+}
+
+.scale-label {
+    font-variant-numeric: tabular-nums;
+    min-width: 3.6em;
+}
+
+.legend-note {
+    color: var(--muted);
+}
+
+.signature {
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+}
+
+.controls {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px 12px calc(6px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--rule);
+}
+
+.slider {
+    order: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.buttons {
+    order: 2;
+    display: flex;
+    justify-content: center;
+    gap: 14px;
+}
+
+.slider input[type="range"] {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    margin: 0;
+    accent-color: var(--navy);
+    cursor: pointer;
+}
+
+.slider-end {
+    flex: none;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 46px;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    background: #ffffff;
+    color: var(--dark);
+    cursor: pointer;
+}
+
+.btn.play {
+    width: 64px;
+    background: var(--navy);
+    border-color: var(--navy);
+    color: #ffffff;
+}
+
+.btn svg {
+    fill: currentColor;
+}
+
+.btn:focus-visible,
+.lang:focus-visible,
+.slider input:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------- over the map */
+
+.north {
+    position: absolute;
+    top: calc(var(--gmv-top) + 8px);
+    right: 8px;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.8);
+    pointer-events: none;
+}
+
+.loading {
+    position: absolute;
+    left: calc((100% + var(--gmv-left)) / 2);
+    top: calc(var(--gmv-top) + (100% - var(--gmv-top) - var(--gmv-bottom)) / 2);
+    transform: translate(-50%, -50%);
+    padding: 6px 12px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--panel);
+    font-size: 13px;
+    max-width: 80%;
+    text-align: center;
+    pointer-events: none;
+}
+
+.perf {
+    position: absolute;
+    top: calc(var(--gmv-top) + 6px);
+    left: 6px;
+    right: 56px;
+    padding: 3px 6px;
+    border: 1px solid var(--rule);
+    background: rgba(255, 255, 255, 0.9);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 9px;
+    line-height: 1.3;
+    pointer-events: none;
+}
+
+.perf .alert {
+    color: #ffffff;
+    background: #c0392b;
+    font-weight: 700;
+}
+
+/* ---------------------------------------------------------------- wide windows */
+
+@media (min-width: 900px) {
+    .header {
+        right: auto;
+        width: var(--side);
+        padding: 12px 14px 10px;
+        border-right: 1px solid var(--rule);
+    }
+
+    .header h1 {
+        font-size: 15px;
+    }
+
+    .perf {
+        left: auto;
+        max-width: min(600px, calc(100% - var(--gmv-left) - 72px));
+        padding: 5px 8px;
+        font-size: 10.5px;
+        line-height: 1.35;
+    }
+
+    .year-row {
+        display: block;
+        margin-top: 8px;
+    }
+
+    .year,
+    .count {
+        font-size: 26px;
+    }
+
+    .count-label {
+        text-align: left;
+    }
+
+    .status {
+        margin-top: 6px;
+        font-size: 12.5px;
+        min-height: 5.2em;
+    }
+
+    .bottom {
+        flex-direction: row;
+        align-items: flex-end;
+    }
+
+    .legend {
+        flex: none;
+        width: var(--side);
+        padding: 9px 14px 8px;
+        border-right: 1px solid var(--rule);
+        font-size: 12px;
+    }
+
+    .legend-classes {
+        flex-direction: column;
+        min-height: 4em;
+    }
+
+    .legend-fuel {
+        min-height: 4em;
+    }
+
+    .controls {
+        flex: 1;
+        flex-direction: row;
+        align-items: center;
+        gap: 14px;
+        padding: 6px 14px;
+    }
+
+    .buttons {
+        order: 1;
+        gap: 8px;
+    }
+
+    .slider {
+        order: 2;
+        flex: 1;
+    }
+}

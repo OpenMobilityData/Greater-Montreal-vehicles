@@ -1,0 +1,70 @@
+[package]
+name = "greater-montreal-vehicles"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cars in Greater Montréal, 1899–2025: one dot for each registered motor vehicle, year by year"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+leptos = { version = "0.7", features = ["csr"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "console",
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlCanvasElement",
+    "HtmlInputElement",
+    "DomRect",
+    "Location",
+    "History",
+    "Navigator",
+    "Performance",
+    "Event",
+    "EventTarget",
+    "AddEventListenerOptions",
+    "CssStyleDeclaration",
+    "MouseEvent",
+    "PointerEvent",
+    "WheelEvent",
+    "KeyboardEvent",
+    "ResizeObserver",
+    "Request",
+    "RequestInit",
+    "RequestMode",
+    "RequestCredentials",
+    "Response",
+    "WebGl2RenderingContext",
+    "WebGlContextAttributes",
+    "WebGlBuffer",
+    "WebGlProgram",
+    "WebGlShader",
+    "WebGlUniformLocation",
+    "WebGlVertexArrayObject",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+miniz_oxide = "0.8"
+earcutr = "0.4"
+console_error_panic_hook = "0.1"
+
+# The tests walk three million lives: optimise them.
+[profile.test]
+opt-level = 2
+
+# Small and fast: full link-time optimisation in one code unit, no unwinding
+# tables. The optimisation level is 3 because the dots are decoded and placed
+# in the browser (three million lives): speed there matters more than size.
+# No `strip` here: wasm-bindgen reads a section that it would remove; the
+# names are taken out afterwards by wasm-opt (see index.html).
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

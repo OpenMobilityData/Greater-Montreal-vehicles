@@ -1,0 +1,108 @@
+//! The legend: the colours of the dots, the two fixed lines, the scale bar,
+//! the signature; and the north arrow.
+//!
+//! The names of the fuel classes, their colours and the line on the fuel of
+//! each period come from `values.json`. They are shown from the first year
+//! the data give classes; before it every dot has the single colour, with the
+//! data file's own words on those years.
+
+use leptos::prelude::*;
+
+use crate::i18n::SIGNATURE;
+use crate::map::camera::MAP_TURN_DEG;
+use crate::state::AppState;
+
+#[component]
+pub fn Legend() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let t = move || state.lang.get().t();
+    // The classes show from the first moment of their first year: during play
+    // that is while the year before is still the last year end reached.
+    let fuel_year = Memo::new(move |_| {
+        let values = state.values.get()?;
+        let first = values.first_fuel_year();
+        let year = state.year.get();
+        if year >= first {
+            Some(year)
+        } else if year == first - 1 && state.playing.get() {
+            Some(first)
+        } else {
+            None
+        }
+    });
+    let swatches = move || {
+        let Some(values) = state.values.get() else {
+            return Vec::new();
+        };
+        let classes: Vec<(String, String)> = values
+            .fuel
+            .class_order
+            .iter()
+            .filter_map(|name| values.fuel.classes.get(name))
+            .map(|c| (c.colour.clone(), c.legend.clone()))
+            .collect();
+        match fuel_year.get() {
+            Some(_) => classes,
+            // the single colour (that of the first class), with the data file's words
+            None => classes.into_iter().take(1).map(|(colour, _)| (colour, values.no_fuel_clause().to_string())).collect(),
+        }
+    };
+    let fuel_line = move || {
+        let values = state.values.get()?;
+        fuel_year.get().and_then(|y| values.fuel_line(y).map(str::to_string))
+    };
+    let bar_label = move || {
+        let m = state.scale_bar.get().metres;
+        if m >= 1000.0 {
+            format!("{} {}", m / 1000.0, t().unit_km)
+        } else {
+            format!("{} {}", m, t().unit_m)
+        }
+    };
+    view! {
+        <aside id="gmv-legend" class="panel legend" aria-label=move || t().legend>
+            <p class="legend-fixed">{move || t().one_dot_one_vehicle}</p>
+            <ul class="legend-classes">
+                <For each=swatches key=|(colour, label)| format!("{colour}{label}") let:item>
+                    <li>
+                        <span class="swatch" style:background-color=item.0.clone()></span>
+                        {item.1.clone()}
+                    </li>
+                </For>
+            </ul>
+            <p class="legend-fuel">{fuel_line}</p>
+            <div class="scale-row">
+                <span class="scale-bar" style:width=move || format!("{}px", state.scale_bar.get().px)></span>
+                <span class="scale-label">{bar_label}</span>
+                <span class="legend-note">{move || t().position_is_illustration}</span>
+            </div>
+            <p class="signature">{SIGNATURE}</p>
+        </aside>
+    }
+}
+
+/// A small arrow that points north on the turned map.
+#[component]
+pub fn NorthArrow() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    view! {
+        <div class="north" aria-hidden="true">
+            <svg viewBox="-20 -20 40 40" width="40" height="40">
+                <g transform=format!("rotate({MAP_TURN_DEG})")>
+                    <line x1="0" y1="12" x2="0" y2="-9" stroke="#3a3a3a" stroke-width="1.6" />
+                    <path d="M 0 -15 L 4.2 -6.5 L 0 -8.8 L -4.2 -6.5 Z" fill="#3a3a3a" />
+                </g>
+                <text
+                    x=format!("{:.1}", 15.0 * MAP_TURN_DEG.to_radians().sin() + 3.0)
+                    y=format!("{:.1}", -15.0 * MAP_TURN_DEG.to_radians().cos() + 4.0)
+                    font-size="9"
+                    font-weight="600"
+                    fill="#3a3a3a"
+                    text-anchor="middle"
+                >
+                    {move || state.lang.get().t().north}
+                </text>
+            </svg>
+        </div>
+    }
+}

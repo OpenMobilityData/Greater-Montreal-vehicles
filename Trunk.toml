@@ -1,0 +1,8 @@
+[build]
+target = "index.html"
+dist = "dist"
+# every address of the built page is relative: it works under any path
+public_url = "./"
+
+[watch]
+ignore = ["dist", "target", "prep"]
