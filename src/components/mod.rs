@@ -9,4 +9,5 @@ pub mod legend;
 pub mod markers;
 pub mod method;
 pub mod panel;
+pub mod picture;
 pub mod tabs;

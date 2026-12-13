@@ -28,6 +28,14 @@
 //! The density view (`density.rs`, `data/density.rs`): the same frame loop
 //! draws it; its surface is made again only when the time shown changes.
 //!
+//! The density view is seen from a direction and an angle above the horizon
+//! (`oblique.rs`): a drag turns it, two fingers (or a drag with the shift
+//! key or the right button) move it, the wheel and a pinch zoom it between
+//! the widest view and 30 m a pixel. The two angles are kept in the address.
+//!
+//! A picture of the view for the clipboard or a file: `snapshot` draws a
+//! fresh frame and copies the canvas in the same task (`components/picture.rs`).
+//!
 //! Road and place names (`roads.rs`, `labels.rs`): `roads.json` is fetched
 //! when the scale first goes below 25 m a pixel; the names are laid out on a
 //! canvas of their own, over the map, a moment after the camera has come to
@@ -40,6 +48,7 @@ pub mod dots;
 pub mod gl;
 pub mod highways;
 pub mod labels;
+pub mod oblique;
 pub mod roads;
 pub mod select;
 
@@ -60,7 +69,8 @@ use basemap::LevelBuilder;
 use crate::state::{Fragment, ModelStatus, PerfLine, ScaleBar, Selection, Tab, Test, FIRST_YEAR, LAST_YEAR};
 use camera::{Bounds, Camera, Viewport, CLOSEST_M_PER_PX, ZOOM_STEP};
 use dots::{DotBuffer, DotsLayer, ModelDraw};
-use density::DensityLayer;
+use density::{DensityLayer, ObliqueDraw};
+use oblique::Oblique;
 use gl::{DrawStats, Frame, Highlight, Marked, Renderer};
 use labels::LabelData;
 use select::{HighwayShapes, Shapes};
@@ -94,6 +104,12 @@ const MODEL_FADE_MS: f64 = 1000.0;
 /// The display time of the end of the record's last year: where the model
 /// after 2025 starts.
 const BASE_T: f64 = LAST_YEAR as f64 + 1.0;
+/// A turn of the density view by a key, or back to the first view, lasts this long.
+const TURN_ANIM_MS: f64 = 260.0;
+/// The third part of the density run: the full turn lasts this share of it
+/// (6 of its 10 seconds); the rest is the angle above the horizon, from its
+/// lowest to its highest and back.
+const TEST_TURN_SHARE: f64 = 0.6;
 /// The names are laid out this long after the camera last moved.
 const LABELS_DELAY_MS: i32 = 180;
 
@@ -120,6 +136,11 @@ pub struct MapSignals {
     /// The number of levels the density view reaches at the end of the
     /// record's last year (0 until its cells are built).
     pub density_levels: RwSignal<usize>,
+    /// The density view's direction and angle above the horizon, in degrees
+    /// (the north arrow turns with them).
+    pub angles: RwSignal<(f64, f64)>,
+    /// The density view is its first view (direction, angle and the widest scale).
+    pub first_view: RwSignal<bool>,
 }
 
 /// The times of the steps that bring the model after 2025 to the graphics
@@ -175,6 +196,37 @@ struct FadeAnim {
     to: f64,
 }
 
+/// An animated change of the density view's two angles.
+struct TurnAnim {
+    start_ms: Option<f64>,
+    from: Oblique,
+    d_az: f64,
+    d_el: f64,
+}
+
+/// A picture of the canvas as drawn now, for the clipboard or a file.
+pub struct Snapshot {
+    /// The part of the canvas the panels leave free, in device pixels (with
+    /// the names' layer on the map of dots when names are shown).
+    pub canvas: HtmlCanvasElement,
+    /// Its size in CSS pixels, and the device's pixels a CSS pixel.
+    pub w: f64,
+    pub h: f64,
+    pub dpr: f64,
+    /// The density view (else the map of dots).
+    pub density: bool,
+    /// The year whose end the picture shows.
+    pub year: i32,
+    /// The scale bar of the picture (the map of dots).
+    pub bar: ScaleBar,
+    /// The directions of the north and of the east in the picture: to the right, and up.
+    pub north: (f64, f64),
+    pub east: (f64, f64),
+    /// What of `roads.json` is in the picture: bit 0 the roads or their
+    /// names, bit 1 names of boroughs.
+    pub roads_shown: u8,
+}
+
 /// An animated change of scale about a point of the screen.
 struct ZoomAnim {
     start_ms: Option<f64>,
@@ -193,9 +245,13 @@ struct Script {
     max_vertices: u32,
     saved_cam: Camera,
     saved_t: f64,
+    saved_view: Oblique,
     /// The density run: where its second part (zoom and pan) starts in
-    /// `intervals` and in `draws`.
+    /// `intervals` and in `draws`; its third part (the full turn); and in
+    /// the third part the change of the angle above the horizon.
     part_two: Option<(usize, usize)>,
+    part_three: Option<(usize, usize)>,
+    part_tilt: Option<(usize, usize)>,
     /// The density run: the times of each surface made (sum, smooth, upload).
     surfaces: Vec<(f64, f64, f64)>,
 }
@@ -214,6 +270,9 @@ struct Ui {
     /// The camera is no longer where the names were laid out.
     labels_stale: bool,
     markers: Option<u64>,
+    /// The density view's angles, and whether it is its first view.
+    angles: Option<(f64, f64)>,
+    first_view: Option<bool>,
 }
 
 struct MapCore {
@@ -311,6 +370,14 @@ struct MapCore {
     /// The times of the last surface made: sum, smooth, upload (ms).
     density_ms: (f64, f64, f64),
     density_frames: Rc<Cell<u64>>,
+    /// Where the density view is seen from.
+    view: Oblique,
+    turn_anim: Option<TurnAnim>,
+    /// The drag in progress moves the density view (shift key, right button)
+    /// instead of turning it.
+    drag_pans: bool,
+    /// The view the test drivers were last told of.
+    told_view: Option<ObliqueDraw>,
     /// `roads.json`, ready for the screen (fetched on zooming in).
     roads: Option<LabelData>,
     roads_requested: bool,
@@ -518,26 +585,92 @@ impl MapCore {
         }
     }
 
-    /// How much the ground is shortened up the screen: the sine of the angle
-    /// of view under the density view, 1 on the map of dots.
-    fn tilt(&self) -> f64 {
+    /// The closest scale of the density view, in metres a CSS pixel.
+    fn density_closest(&self) -> f64 {
+        oblique::CLOSEST_M_PER_PX.min(Camera::widest_scale(&self.bounds, &self.vp))
+    }
+
+    /// The scale of the density view: the camera's, no closer than its closest.
+    fn density_scale(&self) -> f64 {
+        self.cam.scale.max(self.density_closest())
+    }
+
+    /// The scale of the view on screen: the map of dots', or the density view's.
+    fn shown_scale(&self) -> f64 {
         if self.density_tab {
-            density::sin_elevation()
+            self.density_scale()
         } else {
-            1.0
+            self.cam.scale
         }
     }
 
-    /// A height on the screen as the camera's arithmetic wants it: the
-    /// camera works on the flat map, and under the density view the ground
-    /// is shortened about the middle of the canvas.
-    fn flat_y(&self, sy: f64) -> f64 {
-        self.vp.h / 2.0 + (sy - self.vp.h / 2.0) / self.tilt()
+    /// The density view's point of view. Its centre (the pivot) is the middle
+    /// of the part of the canvas the panels leave free; the ground point
+    /// there is the one the map of dots shows there, so that the two tabs
+    /// show the same place.
+    fn oblique_draw(&self) -> ObliqueDraw {
+        let pivot = self.vp.pivot();
+        ObliqueDraw { view: self.view, pivot, ground: self.cam.screen_to_world(&self.vp, pivot.0, pivot.1), scale: self.density_scale() }
+    }
+
+    /// Set the camera (which the two tabs share) from the density view's
+    /// ground point at the pivot and its scale.
+    fn set_density_camera(&mut self, ground: (f64, f64), scale: f64) {
+        let pivot = self.vp.pivot();
+        let widest = Camera::widest_scale(&self.bounds, &self.vp);
+        let scale = scale.clamp(self.density_closest(), widest);
+        // the ground point stays inside the frame of the data
+        let (gx, gy) = (ground.0.clamp(self.bounds.x0, self.bounds.x1), ground.1.clamp(self.bounds.y0, self.bounds.y1));
+        self.cam.scale = scale;
+        self.cam.cx = gx - (pivot.0 - self.vp.w / 2.0) * scale;
+        self.cam.cy = gy + (pivot.1 - self.vp.h / 2.0) * scale;
+        if scale >= widest * 0.999 {
+            self.cam = Camera::widest(&self.bounds, &self.vp);
+        }
+    }
+
+    /// Move the view by a number of CSS pixels (the ground follows the finger).
+    fn pan_screen(&mut self, dx: f64, dy: f64) {
+        if self.density_tab {
+            let o = self.oblique_draw();
+            let d = o.view.to_ground(o.scale, dx, -dy);
+            self.set_density_camera((o.ground.0 - d.0, o.ground.1 - d.1), o.scale);
+        } else {
+            let (bounds, vp) = (self.bounds, self.vp);
+            self.cam.pan_px(&bounds, &vp, dx, dy);
+        }
+    }
+
+    /// Multiply the scale by `factor`, keeping the ground point under the
+    /// screen point (sx, sy) where it is.
+    fn zoom_screen(&mut self, sx: f64, sy: f64, factor: f64) {
+        if self.density_tab {
+            let o = self.oblique_draw();
+            let under = o.ground_at(sx, sy);
+            let widest = Camera::widest_scale(&self.bounds, &self.vp);
+            let scale = (o.scale * factor).clamp(self.density_closest(), widest);
+            let d = o.view.to_ground(scale, sx - o.pivot.0, o.pivot.1 - sy);
+            self.set_density_camera((under.0 - d.0, under.1 - d.1), scale);
+        } else {
+            let (bounds, vp) = (self.bounds, self.vp);
+            self.cam.zoom_about(&bounds, &vp, sx, sy, factor);
+        }
+    }
+
+    /// The density view is its first view: direction, angle and the widest scale.
+    fn at_first_view(&self) -> bool {
+        self.view.is_first() && self.cam.is_widest(&self.bounds, &self.vp)
     }
 
     /// A finger or a button is down on the map.
     fn playing_gesture(&self) -> bool {
-        !self.pointers.is_empty() || self.zoom_anim.is_some()
+        !self.pointers.is_empty() || self.zoom_anim.is_some() || self.turn_anim.is_some()
+    }
+
+    /// The scale bar of the view on screen: a round length and its size.
+    fn scale_bar(&self) -> ScaleBar {
+        let (metres, px) = camera::scale_bar(self.shown_scale(), SCALE_BAR_MAX_PX);
+        ScaleBar { metres, px: (px * 2.0).round() / 2.0 }
     }
 
     fn after_camera_change(&mut self) {
@@ -597,6 +730,7 @@ impl MapCore {
     /// the time shown has changed.
     fn draw_density(&mut self, timed: bool) -> f64 {
         let t = self.density_time();
+        let o = self.oblique_draw();
         let frame = Frame { cam: self.cam, vp: self.vp, t, year0: self.year0, n_dots: 0.0, wide_scale: self.wide_scale, model: None, marked: Marked::Nothing };
         let Some(r) = &mut self.renderer else {
             return 0.0;
@@ -641,7 +775,7 @@ impl MapCore {
                 }
             }
         }
-        r.draw_density(&frame, self.density_top);
+        r.draw_density(&frame, &o, self.density_top);
         self.dirty = false;
         self.density_frames.set(self.density_frames.get() + 1);
         if timed {
@@ -713,6 +847,11 @@ impl MapCore {
         }
         self.playing = false;
         self.zoom_anim = None;
+        self.turn_anim = None;
+        if kind == Test::Density {
+            // the run starts from the first view's angles
+            self.view = Oblique::FIRST;
+        }
         self.script = Some(Script {
             kind,
             start_ms: None,
@@ -721,7 +860,10 @@ impl MapCore {
             max_vertices: 0,
             saved_cam: self.cam,
             saved_t: self.t,
+            saved_view: self.view,
             part_two: None,
+            part_three: None,
+            part_tilt: None,
             surfaces: Vec::new(),
         });
         self.dirty = true;
@@ -738,20 +880,48 @@ impl MapCore {
         let start = *s.start_ms.get_or_insert(now);
         let mut u = ((now - start) / TEST_MS).clamp(0.0, 1.0);
         let (first, last) = (FIRST_YEAR as f64, LAST_YEAR as f64 + 1.0);
-        // the density run: the sweep of the years, then the zoom and pan, each over the usual time
+        // the density run: the sweep of the years, then the zoom and pan, then the turn, each over the usual time
         let mut kind = s.kind;
         let mut over = u >= 1.0;
+        let mut closest = CLOSEST_M_PER_PX;
+        let mut turn: Option<f64> = None;
         if kind == Test::Density {
-            let both = ((now - start) / (2.0 * TEST_MS)).clamp(0.0, 1.0);
-            over = both >= 1.0;
-            if both < 0.5 {
-                (kind, u) = (Test::Sweep, both / 0.5);
-            } else {
-                (kind, u) = (Test::Zoom, (both - 0.5) / 0.5);
+            let all = ((now - start) / (3.0 * TEST_MS)).clamp(0.0, 1.0);
+            over = all >= 1.0;
+            // the density view zooms in to its own closest scale
+            closest = oblique::CLOSEST_M_PER_PX.min(widest.scale);
+            if all < 1.0 / 3.0 {
+                (kind, u) = (Test::Sweep, all * 3.0);
+            } else if all < 2.0 / 3.0 {
+                (kind, u) = (Test::Zoom, all * 3.0 - 1.0);
                 if s.part_two.is_none() {
                     s.part_two = Some((s.intervals.len(), s.draws.len()));
                 }
+            } else {
+                let w = all * 3.0 - 2.0;
+                turn = Some(w);
+                if s.part_three.is_none() {
+                    s.part_three = Some((s.intervals.len(), s.draws.len()));
+                }
+                if w >= TEST_TURN_SHARE && s.part_tilt.is_none() {
+                    s.part_tilt = Some((s.intervals.len(), s.draws.len()));
+                }
             }
+        }
+        if let Some(w) = turn {
+            // the third part, at the widest view of the end of the record's last year: a full turn, then
+            // the angle above the horizon from its lowest to its highest and back
+            self.cam = widest;
+            self.t = last;
+            self.view = if w < TEST_TURN_SHARE {
+                Oblique::new(360.0 * w / TEST_TURN_SHARE, oblique::FIRST_ELEVATION_DEG)
+            } else {
+                let x = ((w - TEST_TURN_SHARE) / (1.0 - TEST_TURN_SHARE)).clamp(0.0, 1.0);
+                let (lo, hi) = (oblique::MIN_ELEVATION_DEG, oblique::MAX_ELEVATION_DEG);
+                Oblique::new(0.0, if x < 0.5 { lo + (hi - lo) * (x / 0.5) } else { hi - (hi - lo) * ((x - 0.5) / 0.5) })
+            };
+            self.dirty = true;
+            return !over;
         }
         match kind {
             Test::Density => {}
@@ -775,10 +945,10 @@ impl MapCore {
                 } else {
                     (1.0 - (u - 0.65) / 0.35, 1.0)
                 };
-                let scale = widest.scale * (CLOSEST_M_PER_PX / widest.scale).powf(zoom);
+                let scale = widest.scale * (closest / widest.scale).powf(zoom);
                 let (tx, ty) = (ix + TEST_PAN_M * pan, iy);
                 // the target point comes to the centre of the canvas as the view closes in
-                let w = if widest.scale > CLOSEST_M_PER_PX { (scale - CLOSEST_M_PER_PX) / (widest.scale - CLOSEST_M_PER_PX) } else { 0.0 };
+                let w = if widest.scale > closest { (scale - closest) / (widest.scale - closest) } else { 0.0 };
                 self.cam = Camera { cx: tx + (widest.cx - tx) * w, cy: ty + (widest.cy - ty) * w, scale };
             }
         }
@@ -803,7 +973,7 @@ impl MapCore {
             let (mean, p95, worst) = summary(v);
             serde_json::json!({ "mean": (mean * 100.0).round() / 100.0, "p95": (p95 * 100.0).round() / 100.0, "worst": (worst * 100.0).round() / 100.0 })
         };
-        let seconds = if s.kind == Test::Density { 2.0 * TEST_MS / 1000.0 } else { TEST_MS / 1000.0 };
+        let seconds = if s.kind == Test::Density { 3.0 * TEST_MS / 1000.0 } else { TEST_MS / 1000.0 };
         let mut json = serde_json::json!({
             "test": name,
             "seconds": seconds,
@@ -820,7 +990,13 @@ impl MapCore {
             let (i, d) = s.part_two.unwrap_or((s.intervals.len(), s.draws.len()));
             let column = |f: fn(&(f64, f64, f64)) -> f64| s.surfaces.iter().map(f).collect::<Vec<f64>>();
             json["sweep"] = serde_json::json!({ "frames": i + 1, "frame_ms": three(&s.intervals[..i]), "draw_and_read_back_ms": three(&s.draws[..d]) });
-            json["zoom_and_pan"] = serde_json::json!({ "frames": s.intervals.len() - i, "frame_ms": three(&s.intervals[i..]), "draw_and_read_back_ms": three(&s.draws[d..]) });
+            // the third part: the full turn, then the angle above the horizon
+            let (i3, d3) = s.part_three.unwrap_or((s.intervals.len(), s.draws.len()));
+            let (i4, d4) = s.part_tilt.unwrap_or((s.intervals.len(), s.draws.len()));
+            json["zoom_and_pan"] = serde_json::json!({ "frames": i3 - i, "frame_ms": three(&s.intervals[i..i3]), "draw_and_read_back_ms": three(&s.draws[d..d3]), "closest_m_per_px": oblique::CLOSEST_M_PER_PX });
+            json["turn"] = serde_json::json!({ "frames": s.intervals.len() - i3, "frame_ms": three(&s.intervals[i3..]), "draw_and_read_back_ms": three(&s.draws[d3..]) });
+            json["full_turn"] = serde_json::json!({ "seconds": TEST_TURN_SHARE * TEST_MS / 1000.0, "frames": i4 - i3, "frame_ms": three(&s.intervals[i3..i4]), "draw_and_read_back_ms": three(&s.draws[d3..d4]) });
+            json["angle_above_the_horizon"] = serde_json::json!({ "seconds": (1.0 - TEST_TURN_SHARE) * TEST_MS / 1000.0, "from_to_and_back": [oblique::MIN_ELEVATION_DEG, oblique::MAX_ELEVATION_DEG], "frames": s.intervals.len() - i4, "frame_ms": three(&s.intervals[i4..]), "draw_and_read_back_ms": three(&s.draws[d4..]) });
             json["surfaces_made"] = serde_json::json!(s.surfaces.len());
             json["surface_ms"] = serde_json::json!({ "sum": three(&column(|t| t.0)), "smooth": three(&column(|t| t.1)), "upload": three(&column(|t| t.2)) });
             json["map_frames_meanwhile"] = serde_json::json!(self.frames.get());
@@ -836,6 +1012,7 @@ impl MapCore {
         ));
         self.cam = s.saved_cam;
         self.t = s.saved_t;
+        self.view = s.saved_view;
         self.refit();
         self.perf_sent_ms = 0.0;
     }
@@ -876,12 +1053,14 @@ impl MapCore {
                     alert: differ,
                 });
                 lines.push(line(format!(
-                    "last surface made: sum {:.2} ms, smooth {:.2} ms, upload {:.2} ms; height {} m for 1 vehicle per km2; seen from {}° above the horizon",
+                    "last surface made: sum {:.2} ms, smooth {:.2} ms, upload {:.2} ms; height {} m for 1 vehicle per km2 (at {}° above the horizon); seen from the direction {:.1}°, {:.1}° above the horizon",
                     self.density_ms.0,
                     self.density_ms.1,
                     self.density_ms.2,
                     density::METRES_PER_VEHICLE_PER_KM2,
-                    density::VIEW_ELEVATION_DEG
+                    density::VIEW_ELEVATION_DEG,
+                    self.view.az,
+                    self.view.el
                 )));
             }
         } else if self.in_model() {
@@ -923,7 +1102,7 @@ impl MapCore {
         }
         lines.push(line(format!(
             "T = {:.3}; scale {:.2} m a CSS px; canvas {:.0} × {:.0} CSS px × {:.2}",
-            self.t, self.cam.scale, self.vp.w, self.vp.h, self.vp.dpr
+            self.t, self.shown_scale(), self.vp.w, self.vp.h, self.vp.dpr
         )));
         if let Some(l) = &self.load {
             lines.push(line(format!(
@@ -984,12 +1163,23 @@ impl MapCore {
                 let eased = 1.0 - (1.0 - p) * (1.0 - p);
                 let target = a.from * (a.to / a.from).powf(eased);
                 let (sx, sy) = (a.sx, a.sy);
-                let factor = target / self.cam.scale;
-                self.cam.zoom_about(&self.bounds, &self.vp, sx, sy, factor);
+                let factor = target / self.shown_scale();
+                self.zoom_screen(sx, sy, factor);
                 if p >= 1.0 {
                     self.zoom_anim = None;
                 }
                 self.after_camera_change();
+                ui.view_changed = true;
+            }
+            if let Some(a) = &mut self.turn_anim {
+                let start = *a.start_ms.get_or_insert(now);
+                let p = ((now - start) / TURN_ANIM_MS).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - p) * (1.0 - p);
+                self.view = a.from.turned(a.d_az * eased, a.d_el * eased);
+                if p >= 1.0 {
+                    self.turn_anim = None;
+                }
+                self.dirty = true;
                 ui.view_changed = true;
             }
         }
@@ -1069,7 +1259,7 @@ impl MapCore {
             self.last_frame_ms = Some(now);
         }
 
-        ui.again = self.playing || self.zoom_anim.is_some() || self.script.is_some() || self.fade_anim.is_some();
+        ui.again = self.playing || self.zoom_anim.is_some() || self.turn_anim.is_some() || self.script.is_some() || self.fade_anim.is_some();
         self.last_continuous = ui.again;
         ui.year = Some(self.year());
         let mask = self.markers_at();
@@ -1078,8 +1268,21 @@ impl MapCore {
             ui.markers = Some(mask);
         }
         ui.playing = Some(self.playing);
-        let (metres, px) = camera::scale_bar(self.cam.scale, SCALE_BAR_MAX_PX);
-        let bar = ScaleBar { metres, px: (px * 2.0).round() / 2.0 };
+        let bar = self.scale_bar();
+        if self.density_tab {
+            ui.angles = Some((self.view.az, self.view.el));
+            ui.first_view = Some(self.at_first_view());
+            // for test drivers: where the density view is seen from (outside a measuring run)
+            let o = self.oblique_draw();
+            if self.script.is_none() && self.told_view != Some(o) {
+                self.told_view = Some(o);
+                let json = serde_json::json!({
+                    "az": o.view.az, "el": o.view.el, "scale": o.scale, "pivot": [o.pivot.0, o.pivot.1], "ground": [o.ground.0, o.ground.1],
+                    "height_factor": o.view.height_factor(), "closest": self.density_closest(), "first_view": self.at_first_view(),
+                });
+                set_global("gmvDensityView", &JsValue::from_str(&json.to_string()));
+            }
+        }
         if self.sent_bar != Some(bar) {
             self.sent_bar = Some(bar);
             ui.scale_bar = Some(bar);
@@ -1204,6 +1407,10 @@ impl MapHandle {
             density_top: 0.0,
             density_ms: (0.0, 0.0, 0.0),
             density_frames: Rc::new(Cell::new(0)),
+            view: fragment.view.map(|(az, el)| Oblique::new(az, el)).unwrap_or(Oblique::FIRST),
+            turn_anim: None,
+            drag_pans: false,
+            told_view: None,
             roads: None,
             roads_requested: false,
             labels: None,
@@ -1309,7 +1516,10 @@ impl MapHandle {
                     core.t = (core.t - 1e-9).ceil().min(last as f64 + 1.0);
                 }
                 core.zoom_anim = None;
+                core.turn_anim = None;
             }
+            // the scale bar is the tab's own (the density view zooms in less far)
+            core.sent_bar = None;
             // the names belong to the map of dots: they are laid out again, or cleared
             core.labels_cam = None;
             (core.signals, core.year())
@@ -1356,6 +1566,16 @@ impl MapHandle {
         }
         if let Some(mask) = ui.markers {
             signals.markers_shown.set(mask);
+        }
+        if let Some(angles) = ui.angles {
+            if signals.angles.get_untracked() != angles {
+                signals.angles.set(angles);
+            }
+        }
+        if let Some(first) = ui.first_view {
+            if signals.first_view.get_untracked() != first {
+                signals.first_view.set(first);
+            }
         }
         if ui.fetch_fine {
             self.load_fine_outlines();
@@ -1424,6 +1644,8 @@ impl MapHandle {
                 model: core.model_wanted,
                 selection: core.selection.clone(),
                 tab: core.signals.tab.get_untracked(),
+                // the density view's two angles, when they are not the first view's
+                view: (!core.view.is_first()).then_some((core.view.az, core.view.el)),
             }
         };
         if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
@@ -1449,6 +1671,8 @@ impl MapHandle {
             }
             core.wanted = Some((fragment.centre, fragment.scale));
             core.zoom_anim = None;
+            core.turn_anim = None;
+            core.view = fragment.view.map(|(az, el)| Oblique::new(az, el)).unwrap_or(Oblique::FIRST);
             core.refit();
         }
         self.select(fragment.selection.clone());
@@ -1517,6 +1741,18 @@ impl MapHandle {
                 ev.prevent_default();
                 if let Ok(ev) = ev.dyn_into::<WheelEvent>() {
                     handle.on_wheel(&ev);
+                }
+            }),
+        );
+        // under the density view a drag with the right button moves the view: no menu then
+        let handle = self.clone();
+        listen(
+            target,
+            "contextmenu",
+            false,
+            Box::new(move |ev: web_sys::Event| {
+                if handle.0.core.borrow().density_tab {
+                    ev.prevent_default();
                 }
             }),
         );
@@ -1751,9 +1987,14 @@ impl MapHandle {
                         let _ = canvas.set_pointer_capture(id);
                     }
                     core.zoom_anim = None;
+                    core.turn_anim = None;
                     core.pointers.retain(|p| p.id != id);
                     core.pointers.push(Pointer { id, x, y });
                     core.press = if core.pointers.len() == 1 { Some(Press { at_ms: now_ms(), x, y, moved: 0.0 }) } else { None };
+                    if core.pointers.len() == 1 {
+                        // the density view: a drag with the shift key or the right button moves it
+                        core.drag_pans = ev.shift_key() || ev.button() == 2;
+                    }
                 }
                 "pointermove" => {
                     let Some(i) = core.pointers.iter().position(|p| p.id == id) else {
@@ -1765,21 +2006,24 @@ impl MapHandle {
                     if let Some(press) = &mut core.press {
                         press.moved += (x - ox).abs() + (y - oy).abs();
                     }
-                    let tilt = core.tilt();
                     if core.pointers.len() == 1 {
-                        let (bounds, vp) = (core.bounds, core.vp);
-                        core.cam.pan_px(&bounds, &vp, x - ox, (y - oy) / tilt);
+                        if core.density_tab && !core.drag_pans {
+                            // one finger, or the mouse: turn the view. Sideways: the scene turns with the
+                            // finger, as a turntable; up and down: the angle above the horizon
+                            core.view = core.view.turned(-(x - ox) * oblique::TURN_DEG_PER_PX, (y - oy) * oblique::TILT_DEG_PER_PX);
+                        } else {
+                            core.pan_screen(x - ox, y - oy);
+                        }
                     } else if core.pointers.len() == 2 {
-                        // two fingers: the map follows their middle and their spread
+                        // two fingers: the view follows their middle and their spread
                         let other = &core.pointers[1 - i];
                         let (qx, qy) = (other.x, other.y);
                         let (m0x, m0y) = ((ox + qx) / 2.0, (oy + qy) / 2.0);
                         let (m1x, m1y) = ((x + qx) / 2.0, (y + qy) / 2.0);
                         let d0 = ((ox - qx).powi(2) + (oy - qy).powi(2)).sqrt().max(1.0);
                         let d1 = ((x - qx).powi(2) + (y - qy).powi(2)).sqrt().max(1.0);
-                        let (bounds, vp) = (core.bounds, core.vp);
-                        core.cam.pan_px(&bounds, &vp, m1x - m0x, (m1y - m0y) / tilt);
-                        core.cam.zoom_about(&bounds, &vp, m1x, core.flat_y(m1y), d0 / d1);
+                        core.pan_screen(m1x - m0x, m1y - m0y);
+                        core.zoom_screen(m1x, m1y, d0 / d1);
                     }
                     core.after_camera_change();
                 }
@@ -1797,7 +2041,7 @@ impl MapHandle {
                                     Some((at, tx, ty)) if quick && now - at < DOUBLE_TAP_MS && (tx - press.x).abs() + (ty - press.y).abs() < DOUBLE_TAP_PX => {
                                         // the second tap of a double tap: zoom, and
                                         // give back what the first tap had selected over
-                                        zoom_at = Some((press.x, core.flat_y(press.y)));
+                                        zoom_at = Some((press.x, press.y));
                                         give_back = core.before_tap.take();
                                     }
                                     _ => {
@@ -1888,8 +2132,7 @@ impl MapHandle {
             let k = if ev.ctrl_key() { 0.01 } else { 0.0015 };
             let factor = (dy * k).clamp(-1.0, 1.0).exp();
             core.zoom_anim = None;
-            let (bounds, vp) = (core.bounds, core.vp);
-            core.cam.zoom_about(&bounds, &vp, ev.offset_x() as f64, core.flat_y(ev.offset_y() as f64), factor);
+            core.zoom_screen(ev.offset_x() as f64, ev.offset_y() as f64, factor);
             core.after_camera_change();
         }
         self.after_gesture();
@@ -1906,11 +2149,114 @@ impl MapHandle {
             let mut guard = self.0.core.borrow_mut();
             let core = &mut *guard;
             let widest = Camera::widest_scale(&core.bounds, &core.vp);
-            let to = (core.cam.scale * factor).clamp(CLOSEST_M_PER_PX, widest);
-            core.zoom_anim = Some(ZoomAnim { start_ms: None, from: core.cam.scale, to, sx, sy });
+            let closest = if core.density_tab { core.density_closest() } else { CLOSEST_M_PER_PX };
+            let from = core.shown_scale();
+            let to = (from * factor).clamp(closest, widest);
+            core.zoom_anim = Some(ZoomAnim { start_ms: None, from, to, sx, sy });
             core.dirty = true;
         }
         self.request_frame();
+    }
+
+    // ------------------------------------------------------------ the density view's point of view
+
+    /// Turn the density view by a number of degrees (the keys « [ » and « ] »).
+    pub fn turn_by(&self, d_az: f64) {
+        {
+            let mut guard = self.0.core.borrow_mut();
+            let core = &mut *guard;
+            if core.script.is_some() || !core.density_tab {
+                return;
+            }
+            // a turn asked for during a turn starts from where that one was going
+            let from = match core.turn_anim.take() {
+                Some(a) => a.from.turned(a.d_az, a.d_el),
+                None => core.view,
+            };
+            core.view = from;
+            core.turn_anim = Some(TurnAnim { start_ms: None, from, d_az, d_el: 0.0 });
+            core.dirty = true;
+        }
+        self.request_frame();
+        self.schedule_address();
+    }
+
+    /// Back to the first view of the density view: its direction, its angle
+    /// above the horizon and the widest scale.
+    pub fn first_view(&self) {
+        {
+            let mut guard = self.0.core.borrow_mut();
+            let core = &mut *guard;
+            if core.script.is_some() || !core.density_tab {
+                return;
+            }
+            let from = core.view;
+            // the shorter way round
+            let d_az = (oblique::FIRST_AZIMUTH_DEG - from.az + 180.0).rem_euclid(360.0) - 180.0;
+            core.turn_anim = Some(TurnAnim { start_ms: None, from, d_az, d_el: oblique::FIRST_ELEVATION_DEG - from.el });
+            let widest = Camera::widest_scale(&core.bounds, &core.vp);
+            let scale = core.density_scale();
+            if scale < widest * 0.999 {
+                let (px, py) = core.vp.pivot();
+                core.zoom_anim = Some(ZoomAnim { start_ms: None, from: scale, to: widest, sx: px, sy: py });
+            } else {
+                core.cam = Camera::widest(&core.bounds, &core.vp);
+                core.follow_widest = true;
+            }
+            core.dirty = true;
+        }
+        self.request_frame();
+        self.schedule_address();
+    }
+
+    // ------------------------------------------------------------ a picture of the view
+
+    /// The view as drawn now, for a picture: a fresh frame is drawn and the
+    /// canvas copied in the same task (a WebGL canvas read later is blank);
+    /// on the map of dots the names' layer is laid over it when names are
+    /// shown. The copy is the part of the canvas the panels leave free, at
+    /// the canvas's own device pixels.
+    pub fn snapshot(&self) -> Result<Snapshot, String> {
+        let mut guard = self.0.core.borrow_mut();
+        let core = &mut *guard;
+        if core.renderer.is_none() || !core.active {
+            return Err("no map is drawn".into());
+        }
+        let canvas = core.canvas.clone().ok_or("no canvas")?;
+        core.draw(false);
+        let (vp, dpr) = (core.vp, core.vp.dpr);
+        // the free part, in device pixels of the canvas
+        let (x0, y0) = ((vp.inset_left * dpr).round(), (vp.inset_top * dpr).round());
+        let (x1, y1) = ((vp.w * dpr).round().min(canvas.width() as f64), ((vp.h - vp.inset_bottom) * dpr).round().min(canvas.height() as f64));
+        let (w, h) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
+        let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
+        let copy = document.create_element("canvas").ok().and_then(|e| e.dyn_into::<HtmlCanvasElement>().ok()).ok_or("cannot create a canvas")?;
+        copy.set_width(w as u32);
+        copy.set_height(h as u32);
+        let ctx = copy.get_context("2d").ok().flatten().and_then(|c| c.dyn_into::<web_sys::CanvasRenderingContext2d>().ok()).ok_or("no 2d context")?;
+        ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(&canvas, x0, y0, w, h, 0.0, 0.0, w, h).map_err(|_| "the canvas could not be copied".to_string())?;
+        // the names, when they are on screen for this very view
+        let names = !core.density_tab && !core.labels_hidden && core.labels_cam == Some((core.cam, core.vp));
+        if let (true, Some((labels, _))) = (names, &core.labels) {
+            if labels.width() == canvas.width() && labels.height() == canvas.height() {
+                let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(labels, x0, y0, w, h, 0.0, 0.0, w, h);
+            }
+        }
+        let seen = if core.density_tab { core.view } else { Oblique::FLAT };
+        let year = if core.density_tab { ((core.density_time() + 1e-9).floor() as i32 - 1).clamp(FIRST_YEAR, LAST_YEAR) } else { core.year() };
+        Ok(Snapshot {
+            canvas: copy,
+            w: w / dpr,
+            h: h / dpr,
+            dpr,
+            density: core.density_tab,
+            year,
+            bar: core.scale_bar(),
+            north: seen.north_on_screen(camera::MAP_TURN_DEG),
+            east: seen.east_on_screen(camera::MAP_TURN_DEG),
+            // the roads' lines are drawn below their scale; names of boroughs only with the names' layer
+            roads_shown: u8::from(!core.density_tab && core.roads.is_some() && core.cam.scale < labels::ROADS_BELOW) | if names { core.signals.roads_shown.get_untracked() & 2 } else { 0 },
+        })
     }
 
     // ------------------------------------------------------------ the time
@@ -2555,7 +2901,7 @@ impl MapHandle {
                 let mut obstacles: Vec<labels::Rect> = Vec::new();
                 if let Some(document) = web_sys::window().and_then(|w| w.document()) {
                     let origin = canvas.get_bounding_client_rect();
-                    for selector in ["#gmv-header", "#gmv-legend", "#gmv-controls", "#gmv-markers", "#gmv-panel", "#gmv-tabs", "#gmv-credit", ".north", ".perf", ".loading"] {
+                    for selector in ["#gmv-header", "#gmv-legend", "#gmv-controls", "#gmv-markers", "#gmv-panel", "#gmv-tabs", "#gmv-credit", "#gmv-tools", ".north", ".perf", ".loading"] {
                         if let Ok(Some(e)) = document.query_selector(selector) {
                             let r = e.get_bounding_client_rect();
                             if r.width() > 0.0 && r.height() > 0.0 {

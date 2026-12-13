@@ -2,7 +2,8 @@
 //! address (`?seed=`, `?fps=1`, `?test=`) and the view kept in its fragment
 //! (`#y=1958&x=297822,5041878&z=1.77&lang=en&sel=66023`; with the model after
 //! 2025 switched on, `#y=2047&m=1`; on another tab than the map,
-//! `&tab=density`, `&tab=charts` or `&tab=method`).
+//! `&tab=density`, `&tab=charts` or `&tab=method`; the density view turned
+//! away from its first view, `&az=135&el=30`).
 
 use std::sync::Arc;
 
@@ -128,6 +129,9 @@ pub struct Params {
     pub fps: bool,
     /// `?test=sweep`, `?test=zoom`, `?test=model` or `?test=density`.
     pub test: Option<Test>,
+    /// `?insecure=1`: behave as on a page that is not a secure one (plain
+    /// http): no copying to the clipboard. For test drivers.
+    pub insecure: bool,
 }
 
 impl Params {
@@ -137,6 +141,7 @@ impl Params {
             match key {
                 "seed" => p.seed = value.parse().ok(),
                 "fps" => p.fps = value == "1",
+                "insecure" => p.insecure = value == "1",
                 "test" => {
                     p.test = match value {
                         "sweep" => Some(Test::Sweep),
@@ -176,11 +181,16 @@ pub struct Fragment {
     pub selection: Option<Selection>,
     /// `tab`: the tab shown (the map when the address names none).
     pub tab: Tab,
+    /// `az`, `el`: where the density view is seen from, in degrees: the
+    /// direction around the centre and the angle above the horizon (none:
+    /// the first view).
+    pub view: Option<(f64, f64)>,
 }
 
 impl Fragment {
     pub fn parse(fragment: &str) -> Self {
         let mut f = Fragment::default();
+        let (mut az, mut el): (Option<f64>, Option<f64>) = (None, None);
         for (key, value) in pairs(fragment.trim_start_matches('#')) {
             match key {
                 "y" => f.year = value.parse().ok().filter(|y| (FIRST_YEAR..=MAX_ADDRESS_YEAR).contains(y)),
@@ -193,8 +203,15 @@ impl Fragment {
                 "sel" if is_identifier(value) => f.selection = Some(Selection::Municipality(value.to_string())),
                 "hw" if is_identifier(value) => f.selection = Some(Selection::Highway(value.to_string())),
                 "tab" => f.tab = Tab::from_code(value).unwrap_or_default(),
+                "az" => az = value.parse::<f64>().ok().filter(|v| v.is_finite()),
+                "el" => el = value.parse::<f64>().ok().filter(|v| v.is_finite()),
                 _ => {}
             }
+        }
+        if az.is_some() || el.is_some() {
+            // one angle alone: the other is the first view's
+            let view = crate::map::oblique::Oblique::new(az.unwrap_or(crate::map::oblique::FIRST_AZIMUTH_DEG), el.unwrap_or(crate::map::oblique::FIRST_ELEVATION_DEG));
+            f.view = (!view.is_first()).then_some((view.az, view.el));
         }
         if !f.model {
             // without the model the picture ends with the record's last year
@@ -233,8 +250,17 @@ impl Fragment {
         if self.tab != Tab::Map {
             parts.push(format!("tab={}", self.tab.code()));
         }
+        if let Some((az, el)) = self.view {
+            parts.push(format!("az={}&el={}", trim_number(az), trim_number(el)));
+        }
         format!("#{}", parts.join("&"))
     }
+}
+
+/// A number of degrees to a tenth, without a useless « .0 ».
+fn trim_number(v: f64) -> String {
+    let s = format!("{v:.1}");
+    s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
 }
 
 /// A municipal code or a piece identifier: a few letters and digits.
@@ -283,6 +309,10 @@ pub struct AppState {
     /// The number of levels the density view reaches at the end of the
     /// record's last year (0 until its cells are built): its legend.
     pub density_levels: RwSignal<usize>,
+    /// The density view's direction and angle above the horizon, in degrees.
+    pub angles: RwSignal<(f64, f64)>,
+    /// The density view is its first view.
+    pub first_view: RwSignal<bool>,
     /// The section of the method view to bring into view (its identifier),
     /// with a number that changes at each request.
     pub method_section: RwSignal<Option<(&'static str, u32)>>,
@@ -311,7 +341,9 @@ mod tests {
     #[test]
     fn the_query_options() {
         let p = Params::parse("?seed=1&fps=1");
-        assert_eq!(p, Params { seed: Some(1), fps: true, test: None });
+        assert_eq!(p, Params { seed: Some(1), fps: true, test: None, insecure: false });
+        assert!(Params::parse("?insecure=1").insecure);
+        assert!(!Params::parse("?insecure=0").insecure);
         assert_eq!(Params::parse("?test=sweep").test, Some(Test::Sweep));
         assert_eq!(Params::parse("?test=zoom&seed=7").test, Some(Test::Zoom));
         assert_eq!(Params::parse("?test=model").test, Some(Test::Model));
@@ -351,5 +383,13 @@ mod tests {
         assert_eq!(Fragment::parse("#tab=density").tab, Tab::Density);
         assert_eq!(Fragment::parse("#y=1990&tab=density").format(), "#y=1990&tab=density");
         assert_eq!(Fragment::parse("#tab=nothing").tab, Tab::Map);
+        // the density view's two angles: kept when they are not the first view's
+        let f = Fragment::parse("#y=2025&tab=density&az=135&el=30");
+        assert_eq!(f.view, Some((135.0, 30.0)));
+        assert_eq!(f.format(), "#y=2025&tab=density&az=135&el=30");
+        assert_eq!(Fragment::parse("#tab=density&az=0&el=50").view, None);
+        assert_eq!(Fragment::parse("#tab=density&az=-15").view, Some((345.0, 50.0)));
+        assert_eq!(Fragment::parse("#tab=density&el=95&az=722.26").format(), "#tab=density&az=2.3&el=80");
+        assert_eq!(Fragment::parse("#tab=density&az=abc&el=inf").view, None);
     }
 }

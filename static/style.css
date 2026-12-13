@@ -529,6 +529,57 @@ dd {
     pointer-events: none;
 }
 
+/* the small buttons beside the north arrow: the density view's first view, and
+   a picture of the view for the clipboard or a file */
+.tools {
+    position: absolute;
+    top: calc(var(--gmv-top) + 11px);
+    right: 56px;
+    max-width: calc(100% - var(--gmv-left) - 64px);
+    display: flex;
+    flex-wrap: wrap-reverse;
+    justify-content: flex-end;
+    gap: 5px;
+    pointer-events: none;
+}
+
+.tool {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 32px;
+    padding: 2px 8px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.9);
+    color: var(--dark);
+    font: inherit;
+    font-size: 11.5px;
+    line-height: 1.1;
+    white-space: nowrap;
+    cursor: pointer;
+    pointer-events: auto;
+}
+
+.tool svg {
+    flex: none;
+}
+
+.tool:disabled {
+    color: #8a8a8a;
+    cursor: default;
+}
+
+.tool:not(:disabled):hover {
+    background: #ffffff;
+    border-color: #9a9a9a;
+}
+
+.tool:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: 2px;
+}
+
 /* ---- the markers: in a narrow window, one line of a fixed height under the
    header (the most recent marker; a tap opens the list of all those shown) */
 
@@ -1323,6 +1374,15 @@ dd {
 @media (min-width: 900px) {
     :root {
         --tabs-h: 40px;
+    }
+
+    .tool {
+        min-height: 28px;
+        font-size: 12px;
+    }
+
+    .tools {
+        top: calc(var(--gmv-top) + 14px);
     }
 
     /* the tabs: at the top of the left column */

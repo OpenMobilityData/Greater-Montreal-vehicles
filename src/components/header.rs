@@ -12,8 +12,40 @@
 
 use leptos::prelude::*;
 
-use crate::i18n::group_digits;
+use crate::data::types::Values;
+use crate::i18n::{group_digits, T};
 use crate::state::{AppState, ModelStatus, Tab, LAST_YEAR};
+
+/// The header's texts for a picture of the view (`components/picture.rs`),
+/// by the same rules as the header on the page: the year shown, the number,
+/// what it counts, and the status line (in the years of the model on the
+/// map: the model's number and its fixed line; on the density view the end
+/// of the record's last year).
+pub struct HeaderTexts {
+    pub year: i32,
+    pub count: String,
+    pub count_label: String,
+    pub status: String,
+}
+
+pub fn header_texts(v: &Values, year: i32, model: ModelStatus, density: bool, t: &T) -> HeaderTexts {
+    let frozen = density && model.switched_on();
+    let in_model = model.switched_on() && !frozen;
+    let year = if frozen { LAST_YEAR } else { year };
+    let number = |n: Option<i64>| n.map(|n| group_digits(n, t.thousands)).unwrap_or_default();
+    let count = if frozen {
+        number(v.total(LAST_YEAR))
+    } else {
+        match model {
+            ModelStatus::On => number(v.model_remaining(year)),
+            ModelStatus::Loading => "…".to_string(),
+            ModelStatus::Off | ModelStatus::Failed => number(v.total(year)),
+        }
+    };
+    let count_label = if in_model { format!("{} · {}", t.model_count_label, v.model_after_2025.territory) } else { format!("{} · {}", v.by_year.what_short, v.territories.all82) };
+    let status = if in_model { v.model_after_2025.fixed_line.clone() } else { v.status_line(year).map(str::to_string).unwrap_or_default() };
+    HeaderTexts { year, count, count_label, status }
+}
 
 #[component]
 pub fn Header() -> impl IntoView {

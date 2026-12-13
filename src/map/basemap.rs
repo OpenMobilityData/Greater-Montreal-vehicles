@@ -5,6 +5,12 @@
 //!
 //! Also here: the program that draws lines of a width given in pixels (used
 //! by the limits, the outline, the shores and the autoroutes).
+//!
+//! The two programs exist in a second form, made only when the density view
+//! is first shown: the same shaders compiled with `TURNED` defined take a
+//! matrix in place of the two scale factors, so that the ground can be turned
+//! and shortened (`oblique.rs`). The map of dots uses the first form only:
+//! its shaders are, once compiled, what they were.
 
 use web_sys::{WebGlBuffer, WebGlProgram, WebGlUniformLocation, WebGlVertexArrayObject};
 
@@ -24,7 +30,11 @@ layout(location = 1) in vec2 a_p1;
 layout(location = 2) in vec2 a_corner;
 layout(location = 3) in float a_year;
 uniform vec2 u_centre;
+#ifdef TURNED
+uniform vec4 u_m;
+#else
 uniform vec2 u_k;
+#endif
 uniform vec2 u_half_px;
 uniform float u_half_width;
 uniform float u_t;
@@ -40,8 +50,14 @@ void main() {
         return;
     }
     // the two ends of the segment in device pixels from the centre, y up
+#ifdef TURNED
+    mat2 m = mat2(u_m.xy, u_m.zw);
+    vec2 s0 = (m * (a_p0 - u_centre)) * u_half_px;
+    vec2 s1 = (m * (a_p1 - u_centre)) * u_half_px;
+#else
     vec2 s0 = (a_p0 - u_centre) * u_k * u_half_px;
     vec2 s1 = (a_p1 - u_centre) * u_k * u_half_px;
+#endif
     vec2 d = s1 - s0;
     float len = length(d);
     vec2 dir = len > 1e-6 ? d / len : vec2(1.0, 0.0);
@@ -141,10 +157,17 @@ impl LineSet {
     }
 }
 
+/// A shader's source with `TURNED` defined (after its version line).
+fn turned_source(source: &str) -> String {
+    source.replacen("#version 300 es\n", "#version 300 es\n#define TURNED\n", 1)
+}
+
 pub struct LineProgram {
     program: WebGlProgram,
     u_centre: Option<WebGlUniformLocation>,
     u_k: Option<WebGlUniformLocation>,
+    /// The matrix of the turned form (none in the plain form).
+    u_m: Option<WebGlUniformLocation>,
     u_half_px: Option<WebGlUniformLocation>,
     u_half_width: Option<WebGlUniformLocation>,
     u_t: Option<WebGlUniformLocation>,
@@ -153,10 +176,20 @@ pub struct LineProgram {
 
 impl LineProgram {
     pub fn new(gl: &Gl) -> Result<Self, String> {
-        let program = gl::program(gl, LINE_VERTEX, LINE_FRAGMENT)?;
+        Self::make(gl, LINE_VERTEX)
+    }
+
+    /// The form that takes a matrix (for the density view's ground).
+    pub fn new_turned(gl: &Gl) -> Result<Self, String> {
+        Self::make(gl, &turned_source(LINE_VERTEX))
+    }
+
+    fn make(gl: &Gl, vertex: &str) -> Result<Self, String> {
+        let program = gl::program(gl, vertex, LINE_FRAGMENT)?;
         Ok(LineProgram {
             u_centre: gl::uniform(gl, &program, "u_centre"),
             u_k: gl::uniform(gl, &program, "u_k"),
+            u_m: gl::uniform(gl, &program, "u_m"),
             u_half_px: gl::uniform(gl, &program, "u_half_px"),
             u_half_width: gl::uniform(gl, &program, "u_half_width"),
             u_t: gl::uniform(gl, &program, "u_t"),
@@ -171,6 +204,16 @@ impl LineProgram {
         gl.use_program(Some(&self.program));
         gl.uniform2f(self.u_centre.as_ref(), centre[0], centre[1]);
         gl.uniform2f(self.u_k.as_ref(), k[0], k[1]);
+        gl.uniform2f(self.u_half_px.as_ref(), half_px[0], half_px[1]);
+        gl.uniform1f(self.u_t.as_ref(), t);
+    }
+
+    /// The same for the turned form: `m` is the matrix from metres of
+    /// ground to clip space, columns first.
+    pub fn begin_turned(&self, gl: &Gl, centre: [f32; 2], m: [f32; 4], half_px: [f32; 2], t: f32) {
+        gl.use_program(Some(&self.program));
+        gl.uniform2f(self.u_centre.as_ref(), centre[0], centre[1]);
+        gl.uniform4f(self.u_m.as_ref(), m[0], m[1], m[2], m[3]);
         gl.uniform2f(self.u_half_px.as_ref(), half_px[0], half_px[1]);
         gl.uniform1f(self.u_t.as_ref(), t);
     }
@@ -193,9 +236,17 @@ impl LineProgram {
 const FILL_VERTEX: &str = r#"#version 300 es
 layout(location = 0) in vec2 a_pos;
 uniform vec2 u_centre;
+#ifdef TURNED
+uniform vec4 u_m;
+#else
 uniform vec2 u_k;
+#endif
 void main() {
+#ifdef TURNED
+    gl_Position = vec4(mat2(u_m.xy, u_m.zw) * (a_pos - u_centre), 0.0, 1.0);
+#else
     gl_Position = vec4((a_pos - u_centre) * u_k, 0.0, 1.0);
+#endif
 }
 "#;
 
@@ -446,11 +497,40 @@ impl LevelBuilder {
     }
 }
 
-pub struct Basemap {
+/// The program of the fills, in one of its two forms.
+struct FillProgram {
     program: WebGlProgram,
     u_centre: Option<WebGlUniformLocation>,
     u_k: Option<WebGlUniformLocation>,
+    u_m: Option<WebGlUniformLocation>,
     u_colour: Option<WebGlUniformLocation>,
+}
+
+impl FillProgram {
+    fn new(gl: &Gl, vertex: &str) -> Result<Self, String> {
+        let program = gl::program(gl, vertex, FILL_FRAGMENT)?;
+        Ok(FillProgram {
+            u_centre: gl::uniform(gl, &program, "u_centre"),
+            u_k: gl::uniform(gl, &program, "u_k"),
+            u_m: gl::uniform(gl, &program, "u_m"),
+            u_colour: gl::uniform(gl, &program, "u_colour"),
+            program,
+        })
+    }
+}
+
+/// How the ground is placed in a frame: the map of dots' two scale factors,
+/// or the density view's matrix (columns first).
+#[derive(Clone, Copy)]
+enum Placing {
+    Flat([f32; 2]),
+    Turned([f32; 4]),
+}
+
+pub struct Basemap {
+    program: FillProgram,
+    /// The form that takes a matrix: made when the density view is first drawn.
+    turned: Option<FillProgram>,
     /// Two triangles over the whole canvas, in clip coordinates.
     cover: FillSet,
     coarse: Option<Level>,
@@ -459,13 +539,11 @@ pub struct Basemap {
 
 impl Basemap {
     pub fn new(gl: &Gl) -> Result<Self, String> {
-        let program = gl::program(gl, FILL_VERTEX, FILL_FRAGMENT)?;
+        let program = FillProgram::new(gl, FILL_VERTEX)?;
         let cover = FillSet::new(gl, &FillBuilder { positions: vec![-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0], indices: vec![0, 1, 2, 0, 2, 3] })?;
         Ok(Basemap {
-            u_centre: gl::uniform(gl, &program, "u_centre"),
-            u_k: gl::uniform(gl, &program, "u_k"),
-            u_colour: gl::uniform(gl, &program, "u_colour"),
             program,
+            turned: None,
             cover,
             coarse: None,
             fine: None,
@@ -486,7 +564,7 @@ impl Basemap {
     /// must have a stencil buffer, cleared.
     pub fn draw_land_mask(&self, gl: &Gl, centre: [f32; 2], k: [f32; 2]) {
         if let Some(level) = &self.coarse {
-            self.fill_level(gl, level, centre, k, [1.0, 1.0, 1.0], [0.0, 0.0, 0.0]);
+            self.fill_level(gl, &self.program, level, centre, Placing::Flat(k), [1.0, 1.0, 1.0], [0.0, 0.0, 0.0]);
         }
     }
 
@@ -527,14 +605,35 @@ impl Basemap {
         let Some(level) = self.level(scale) else {
             return;
         };
-        self.fill_level(gl, level, centre, k, LAND, WATER);
+        self.fill_level(gl, &self.program, level, centre, Placing::Flat(k), LAND, WATER);
     }
 
-    fn fill_level(&self, gl: &Gl, level: &Level, centre: [f32; 2], k: [f32; 2], land: [f32; 3], water: [f32; 3]) {
-        gl.use_program(Some(&self.program));
-        gl.uniform2f(self.u_centre.as_ref(), centre[0], centre[1]);
-        gl.uniform2f(self.u_k.as_ref(), k[0], k[1]);
-        gl.uniform3f(self.u_colour.as_ref(), land[0], land[1], land[2]);
+    /// Make the turned form of the fills' program, if it is not made yet.
+    pub fn ensure_turned(&mut self, gl: &Gl) -> Result<(), String> {
+        if self.turned.is_none() {
+            self.turned = Some(FillProgram::new(gl, &turned_source(FILL_VERTEX))?);
+        }
+        Ok(())
+    }
+
+    /// The same as `draw_fills` for the density view's ground: `m` is the
+    /// matrix from metres of ground to clip space, columns first.
+    /// `ensure_turned` must have succeeded.
+    pub fn draw_fills_turned(&self, gl: &Gl, scale: f64, centre: [f32; 2], m: [f32; 4]) {
+        let (Some(level), Some(program)) = (self.level(scale), &self.turned) else {
+            return;
+        };
+        self.fill_level(gl, program, level, centre, Placing::Turned(m), LAND, WATER);
+    }
+
+    fn fill_level(&self, gl: &Gl, p: &FillProgram, level: &Level, centre: [f32; 2], placing: Placing, land: [f32; 3], water: [f32; 3]) {
+        gl.use_program(Some(&p.program));
+        gl.uniform2f(p.u_centre.as_ref(), centre[0], centre[1]);
+        match placing {
+            Placing::Flat(k) => gl.uniform2f(p.u_k.as_ref(), k[0], k[1]),
+            Placing::Turned(m) => gl.uniform4f(p.u_m.as_ref(), m[0], m[1], m[2], m[3]),
+        }
+        gl.uniform3f(p.u_colour.as_ref(), land[0], land[1], land[2]);
         level.land.draw(gl);
 
         gl.enable(Gl::STENCIL_TEST);
@@ -546,9 +645,13 @@ impl Basemap {
         gl.color_mask(true, true, true, true);
         gl.stencil_func(Gl::EQUAL, 1, 1);
         gl.stencil_op(Gl::KEEP, Gl::KEEP, Gl::ZERO);
-        gl.uniform2f(self.u_centre.as_ref(), 0.0, 0.0);
-        gl.uniform2f(self.u_k.as_ref(), 1.0, 1.0);
-        gl.uniform3f(self.u_colour.as_ref(), water[0], water[1], water[2]);
+        // the water over the whole canvas, where the bit is set
+        gl.uniform2f(p.u_centre.as_ref(), 0.0, 0.0);
+        match placing {
+            Placing::Flat(_) => gl.uniform2f(p.u_k.as_ref(), 1.0, 1.0),
+            Placing::Turned(_) => gl.uniform4f(p.u_m.as_ref(), 1.0, 0.0, 0.0, 1.0),
+        }
+        gl.uniform3f(p.u_colour.as_ref(), water[0], water[1], water[2]);
         self.cover.draw(gl);
         gl.disable(Gl::STENCIL_TEST);
     }

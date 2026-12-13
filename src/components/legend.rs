@@ -11,10 +11,43 @@
 use leptos::prelude::*;
 
 use crate::data::density::level_value;
+use crate::data::types::Values;
 use crate::i18n::{group_digits, SIGNATURE};
 use crate::map::camera::MAP_TURN_DEG;
 use crate::map::density::top_colour_css;
-use crate::state::AppState;
+use crate::map::oblique::Oblique;
+use crate::picture::north_arrow_svg;
+use crate::state::{AppState, Tab};
+
+/// The legend of the dots for a picture of the view
+/// (`components/picture.rs`), by the same rules as the legend on the page:
+/// the samples (colour, words) and the line on the fuel of the period.
+pub fn fuel_legend(values: &Values, year: i32, playing: bool) -> (Vec<(String, String)>, Option<String>) {
+    let first = values.first_fuel_year();
+    let fuel_year = if year >= first {
+        Some(year)
+    } else if year == first - 1 && playing {
+        Some(first)
+    } else {
+        None
+    };
+    let classes: Vec<(String, String)> = values.fuel.class_order.iter().filter_map(|name| values.fuel.classes.get(name)).map(|c| (c.colour.clone(), c.legend.clone())).collect();
+    let samples = match fuel_year {
+        Some(_) => classes,
+        None => classes.into_iter().take(1).map(|(colour, _)| (colour, values.fuel.before_2011_note.clone())).collect(),
+    };
+    let line = fuel_year.and_then(|y| values.fuel_line(y.min(values.last_fuel_year())).map(str::to_string));
+    (samples, line)
+}
+
+/// The words of a scale bar: « 10 km », « 500 m ».
+pub fn bar_words(metres: f64, t: &crate::i18n::T) -> String {
+    if metres >= 1000.0 {
+        format!("{} {}", metres / 1000.0, t.unit_km)
+    } else {
+        format!("{} {}", metres, t.unit_m)
+    }
+}
 
 #[component]
 pub fn Legend() -> impl IntoView {
@@ -114,6 +147,7 @@ pub fn DensityLegend() -> impl IntoView {
             <p class="legend-fixed">{move || t().density_unit}</p>
             <ul class="legend-levels" inner_html=levels_html></ul>
             <p class="legend-note">{move || t().density_steps}</p>
+            <p class="legend-note density-hint">{move || t().density_turn_hint}</p>
             <p class="density-lines">
                 <span>{move || t().density_line_1}</span>
                 <span>{move || t().density_line_2}</span>
@@ -152,28 +186,29 @@ pub fn Credits() -> impl IntoView {
     }
 }
 
-/// A small arrow that points north on the turned map.
+/// A small arrow that points north: on the turned map of dots, the fourth
+/// copy's arrow; on the density view an arrow that lies on the ground and
+/// turns with the view (its ring is the circle of the ground around it).
 #[component]
 pub fn NorthArrow() -> impl IntoView {
     let state = expect_context::<AppState>();
+    let inner = move || {
+        let label = state.lang.get().t().north;
+        if state.tab.get() == Tab::Density {
+            let (az, el) = state.angles.get();
+            let view = Oblique::new(az, el);
+            north_arrow_svg(view.north_on_screen(MAP_TURN_DEG), view.east_on_screen(MAP_TURN_DEG), label, true)
+        } else {
+            format!(
+                "<g transform=\"rotate({MAP_TURN_DEG})\"><line x1=\"0\" y1=\"12\" x2=\"0\" y2=\"-9\" stroke=\"#3a3a3a\" stroke-width=\"1.6\"/><path d=\"M 0 -15 L 4.2 -6.5 L 0 -8.8 L -4.2 -6.5 Z\" fill=\"#3a3a3a\"/></g><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"9\" font-weight=\"600\" fill=\"#3a3a3a\" text-anchor=\"middle\">{label}</text>",
+                15.0 * MAP_TURN_DEG.to_radians().sin() + 3.0,
+                -15.0 * MAP_TURN_DEG.to_radians().cos() + 4.0
+            )
+        }
+    };
     view! {
         <div class="north" aria-hidden="true">
-            <svg viewBox="-20 -20 40 40" width="40" height="40">
-                <g transform=format!("rotate({MAP_TURN_DEG})")>
-                    <line x1="0" y1="12" x2="0" y2="-9" stroke="#3a3a3a" stroke-width="1.6" />
-                    <path d="M 0 -15 L 4.2 -6.5 L 0 -8.8 L -4.2 -6.5 Z" fill="#3a3a3a" />
-                </g>
-                <text
-                    x=format!("{:.1}", 15.0 * MAP_TURN_DEG.to_radians().sin() + 3.0)
-                    y=format!("{:.1}", -15.0 * MAP_TURN_DEG.to_radians().cos() + 4.0)
-                    font-size="9"
-                    font-weight="600"
-                    fill="#3a3a3a"
-                    text-anchor="middle"
-                >
-                    {move || state.lang.get().t().north}
-                </text>
-            </svg>
+            <svg viewBox="-20 -20 40 40" width="40" height="40" inner_html=inner></svg>
         </div>
     }
 }

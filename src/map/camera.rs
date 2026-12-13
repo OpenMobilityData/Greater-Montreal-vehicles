@@ -125,6 +125,13 @@ impl Viewport {
         let h = (bottom - top).max(40.0);
         (w, h, left + w / 2.0, top + h / 2.0)
     }
+
+    /// The middle of the part of the canvas the panels leave free, in CSS
+    /// pixels: the centre the density view turns about.
+    pub fn pivot(&self) -> (f64, f64) {
+        let (_, _, x, y) = self.free_box();
+        (x, y)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

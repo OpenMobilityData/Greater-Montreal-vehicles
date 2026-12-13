@@ -209,6 +209,25 @@ pub struct T {
     /// The name of the view, for screen readers.
     pub density_label: &'static str,
 
+    /// How the density view is turned and moved (PROPOSED text).
+    pub density_turn_hint: &'static str,
+
+    // The buttons over the view
+    /// The name of the group of buttons, for screen readers.
+    pub tools_label: &'static str,
+    /// The two buttons that make a picture of the view (fixed labels).
+    pub copy_image: &'static str,
+    pub save_image: &'static str,
+    /// The title of the copy button where the page is not a secure one (fixed wording).
+    pub copy_needs_secure: &'static str,
+    /// The same where the browser cannot copy a picture.
+    pub copy_missing: &'static str,
+    /// In place of « Copy image » for a moment, after the click.
+    pub image_copied: &'static str,
+    pub image_not_copied: &'static str,
+    /// The button that returns the density view to its first view.
+    pub first_view: &'static str,
+
     // The credits of the roads and of the borough names
     /// The name of the line of credits on the map, for screen readers.
     pub credits_label: &'static str,
@@ -388,6 +407,15 @@ pub const EN: T = T {
     density_steps: "terraces at 250, then at every 1,000; heights to scale",
     density_model_note: "The model after 2025 is shown on the Map tab only: this view stays at the end of 2025.",
     density_label: "Density of registered vehicles over the 82 municipalities, as terraces",
+    density_turn_hint: "drag to turn the view; two fingers, or the shift key, to move it",
+    tools_label: "The view: its first view, and a picture of it",
+    copy_image: "Copy image",
+    save_image: "Save image",
+    copy_needs_secure: "copying needs a secure page (https)",
+    copy_missing: "this browser cannot copy a picture",
+    image_copied: "Copied",
+    image_not_copied: "Not copied",
+    first_view: "First view",
     credits_label: "Credits of the roads and of the names",
     m: EN_M,
 };

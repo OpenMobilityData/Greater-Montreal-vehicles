@@ -7,7 +7,7 @@ use web_sys::{HtmlCanvasElement, WebGl2RenderingContext, WebGlBuffer, WebGlProgr
 
 use super::basemap::{Basemap, LineBuilder, LineProgram, LineSet, FINE_BELOW_M_PER_PX};
 use super::camera::{Bounds, Camera, Viewport};
-use super::density::{sin_elevation, DensityLayer};
+use super::density::{DensityLayer, ObliqueDraw};
 use super::dots::{dot_style, DotsLayer, ModelDraw};
 use super::highways::HighwaysLayer;
 use super::roads::RoadsLayer;
@@ -190,6 +190,9 @@ pub struct DrawStats {
 pub struct Renderer {
     pub gl: Gl,
     lines: LineProgram,
+    /// The lines' program in the form that takes a matrix: made when the
+    /// density view is first drawn.
+    lines_turned: Option<LineProgram>,
     pub basemap: Basemap,
     pub highways: HighwaysLayer,
     /// The main roads of the close zoom (empty until `roads.json` is loaded).
@@ -212,7 +215,7 @@ impl Renderer {
         let lines = LineProgram::new(&gl)?;
         let basemap = Basemap::new(&gl)?;
         let highways = HighwaysLayer::new();
-        Ok(Renderer { gl, lines, basemap, highways, roads: RoadsLayer::default(), density: None, dots: None, class_colours: super::dots::CLASS_COLOURS, highlight: Highlight::default() })
+        Ok(Renderer { gl, lines, lines_turned: None, basemap, highways, roads: RoadsLayer::default(), density: None, dots: None, class_colours: super::dots::CLASS_COLOURS, highlight: Highlight::default() })
     }
 
     /// The name of the graphics card as the browser gives it (for reports).
@@ -283,10 +286,20 @@ impl Renderer {
     }
 
     /// Draw one frame of the density view: the ground (the base map and the
-    /// autoroutes of the time shown, with the vertical scale shortened by the
-    /// angle of view), then the terraces. `top_level` is the highest level
-    /// the surface on the graphics card reaches, in vehicles per km².
-    pub fn draw_density(&mut self, f: &Frame, top_level: f64) {
+    /// autoroutes of the time shown, turned and shortened by the view), then
+    /// the terraces. `top_level` is the highest level the surface on the
+    /// graphics card reaches, in vehicles per km².
+    pub fn draw_density(&mut self, f: &Frame, o: &ObliqueDraw, top_level: f64) {
+        // the ground's programs in the form that takes a matrix: made once
+        if self.lines_turned.is_none() {
+            match LineProgram::new_turned(&self.gl) {
+                Ok(p) => self.lines_turned = Some(p),
+                Err(e) => web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!("the density view's ground: {e}"))),
+            }
+        }
+        if let Err(e) = self.basemap.ensure_turned(&self.gl) {
+            web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!("the density view's ground: {e}")));
+        }
         let gl = &self.gl;
         let (w, h) = ((f.vp.w * f.vp.dpr).round() as i32, (f.vp.h * f.vp.dpr).round() as i32);
         gl.viewport(0, 0, w, h);
@@ -294,20 +307,21 @@ impl Renderer {
         gl.clear_stencil(0);
         gl.stencil_mask(0xFF);
         gl.clear(Gl::COLOR_BUFFER_BIT | Gl::STENCIL_BUFFER_BIT);
-        let (centre, mut k) = view_uniforms(&f.cam, &f.vp);
-        k[1] *= sin_elevation() as f32;
+        let (centre, m) = o.ground_uniforms(&f.vp);
         let half_px = [w as f32 / 2.0, h as f32 / 2.0];
-        let wideness = super::dots::wideness(f.cam.scale, f.wide_scale);
-        let thin = (f.wide_scale / f.cam.scale).clamp(MIN_LINE_FACTOR, 1.0);
+        let wideness = super::dots::wideness(o.scale, f.wide_scale);
+        let thin = (f.wide_scale / o.scale).clamp(MIN_LINE_FACTOR, 1.0);
         let mix = |pair: (f64, f64)| (pair.1 + (pair.0 - pair.1) * wideness) * thin * f.vp.dpr;
         gl.disable(Gl::BLEND);
-        self.basemap.draw_fills(gl, f.cam.scale, centre, k);
+        self.basemap.draw_fills_turned(gl, o.scale, centre, m);
         gl.enable(Gl::BLEND);
-        self.lines.begin(gl, centre, k, half_px, f.t as f32);
-        self.basemap.draw_lines(gl, &self.lines, f.cam.scale, mix(LAND_EDGE_PX) as f32, mix(OUTLINE_PX) as f32);
-        self.highways.draw(gl, &self.lines, (HIGHWAY_PX * thin * f.vp.dpr) as f32);
+        if let Some(lines) = &self.lines_turned {
+            lines.begin_turned(gl, centre, m, half_px, f.t as f32);
+            self.basemap.draw_lines(gl, lines, o.scale, mix(LAND_EDGE_PX) as f32, mix(OUTLINE_PX) as f32);
+            self.highways.draw(gl, lines, (HIGHWAY_PX * thin * f.vp.dpr) as f32);
+        }
         if let Some(density) = &self.density {
-            density.draw(gl, &f.cam, &f.vp, top_level);
+            density.draw(gl, o, &f.vp, top_level);
         }
         gl.bind_vertex_array(None);
     }

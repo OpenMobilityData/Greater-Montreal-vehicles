@@ -16,6 +16,11 @@
 //! WebGL 2 the Map tab shows the plain map of the municipalities
 //! (`components/fallback.rs`), and there is no density view.
 //!
+//! The density view can be turned and seen from higher or lower
+//! (`map/oblique.rs`); small buttons beside the north arrow copy or save a
+//! picture of the Map or of the Density view (`picture.rs`,
+//! `components/picture.rs`).
+//!
 //! On zooming in, the Map tab shows the main roads and, on a canvas of their
 //! own, road and place names (`map/roads.rs`, `map/labels.rs`).
 //!
@@ -26,6 +31,7 @@ pub mod components;
 pub mod data;
 pub mod i18n;
 pub mod map;
+pub mod picture;
 pub mod state;
 
 use std::rc::Rc;
@@ -44,6 +50,7 @@ use components::legend::{Credits, DensityLegend, Legend, NorthArrow};
 use components::markers::MarkersPanel;
 use components::method::MethodView;
 use components::panel::SelectionPanel;
+use components::picture::ViewTools;
 use components::tabs::{set_tab, PageBar, TabBar};
 use data::grid;
 use data::loader::{self, breathe, fetch_bytes, fetch_json, now_ms};
@@ -285,6 +292,8 @@ pub fn App() -> impl IntoView {
         credit: RwSignal::new(None),
         roads_shown: RwSignal::new(0),
         density_levels: RwSignal::new(0),
+        angles: RwSignal::new(fragment.view.unwrap_or((map::oblique::FIRST_AZIMUTH_DEG, map::oblique::FIRST_ELEVATION_DEG))),
+        first_view: RwSignal::new(true),
     };
     let show_perf = params.fps || params.test.is_some();
     let seed = params.seed.unwrap_or_else(fresh_seed);
@@ -308,6 +317,8 @@ pub fn App() -> impl IntoView {
         credit: signals.credit,
         roads_shown: signals.roads_shown,
         density_levels: signals.density_levels,
+        angles: signals.angles,
+        first_view: signals.first_view,
         method_section: RwSignal::new(None),
         plain_map: RwSignal::new(None),
         narrow: RwSignal::new(window_is_narrow()),
@@ -341,14 +352,29 @@ pub fn App() -> impl IntoView {
         }
     });
 
-    // the arrows step the year; the space bar plays and pauses; Escape closes the panel
+    // the arrows step the year; the space bar plays and pauses; Escape closes the panel;
+    // on the density view « [ » and « ] » turn the view
     let keys = window_event_listener(leptos::ev::keydown, move |ev| {
-        if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+        if ev.ctrl_key() || ev.meta_key() {
             return;
         }
         // the keys of the map act only while the canvas is shown (the map, or the density view)
         let tab = state.tab.get_untracked();
         if !tab.on_canvas() {
+            return;
+        }
+        // « [ » and « ] » turn the density view. Read before the option key is looked at: on some
+        // keyboards (the Canadian French one among them) the two brackets are typed with it
+        if tab == Tab::Density && matches!(ev.key().as_str(), "[" | "]") {
+            let in_field = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).is_some_and(|e| e.tag_name().eq_ignore_ascii_case("INPUT"));
+            if !in_field {
+                ev.prevent_default();
+                let by = if ev.key() == "]" { map::oblique::KEY_TURN_DEG } else { -map::oblique::KEY_TURN_DEG };
+                state.map.with_value(|map| map.turn_by(by));
+            }
+            return;
+        }
+        if ev.alt_key() {
             return;
         }
         // in the years of the model the density view stays at the end of 2025: its years do not move
@@ -435,6 +461,7 @@ pub fn App() -> impl IntoView {
                 </Show>
                 <Header />
                 <NorthArrow />
+                <ViewTools />
                 <MarkersPanel />
                 // the density view has no read-out and no selection
                 <Show when=move || !density()>
