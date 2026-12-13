@@ -214,7 +214,8 @@ The strings are approved texts of the video: show them unchanged, with the note.
                 "lines": [ [x0, y0, dx1, dy1, …], … ] }, … ] }                         98 pieces
 ```
 
-- Every text comes from the public table `prep/sources/highway_sections_public.csv` (the same 98 rows; it also has
+- Every text comes from the public table `prep/sources/highway_sections_public.csv` (read by `prep_highways.py`,
+  argument `--table`; the same 98 rows; it also has
   the columns `years_all`, `year_repertoire`, `conflict_note`, `adjoining_piece`, `osm_ref_note` and
   `municipalities`, which are not in this file).
 - A piece is shown at a date when `year` ≤ the year shown.
