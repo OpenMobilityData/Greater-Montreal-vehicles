@@ -8,7 +8,11 @@
    Over the map: the north arrow, the markers (a line under the header in a
    narrow window, a small panel at the top right in a wide one), the panel of
    a selection (above the legend in a narrow window, between the header and
-   the legend in a wide one). */
+   the legend in a wide one).
+   Three tabs (Map, Charts, Method): along the bottom edge in a narrow
+   window, under the thumb; at the top of the left column in a wide one.
+   The Charts and Method tabs are pages that scroll, over the map (which
+   stays in the page, hidden, and draws nothing meanwhile). */
 
 :root {
     --ink: #222222;
@@ -28,6 +32,8 @@
     --side: 366px;
     /* the height of the markers' line in a narrow window */
     --markers-line: 26px;
+    /* the height of the row of tabs: a target for a thumb */
+    --tabs-h: 45px;
 }
 
 html,
@@ -47,6 +53,7 @@ body {
 p,
 h1,
 h2,
+h3,
 ul,
 dl,
 dd {
@@ -58,6 +65,17 @@ dd {
     position: fixed;
     inset: 0;
     overflow: hidden;
+}
+
+/* the map and its panels: hidden, not removed, under the other tabs */
+.map-view {
+    position: absolute;
+    inset: 0;
+}
+
+.map-view.away {
+    visibility: hidden;
+    pointer-events: none;
 }
 
 .map {
@@ -159,8 +177,10 @@ dd {
 .status {
     margin-top: 3px;
     font-size: 12px;
-    /* room for the longest status line, so that the panel keeps its height */
-    min-height: 3.9em;
+    /* room for the longest line: the fixed line of the model after 2025 is
+       four lines in a narrow window (the longest status line is three), and
+       the room is kept always, so that switching the model on moves nothing */
+    min-height: 5.2em;
 }
 
 /* ---------------------------------------------------------------- bottom */
@@ -169,7 +189,8 @@ dd {
     position: absolute;
     left: 0;
     right: 0;
-    bottom: 0;
+    /* above the row of tabs */
+    bottom: calc(var(--tabs-h) + env(safe-area-inset-bottom, 0px));
     display: flex;
     flex-direction: column;
     pointer-events: none;
@@ -255,7 +276,7 @@ dd {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: 4px 12px calc(6px + env(safe-area-inset-bottom, 0px));
+    padding: 4px 12px 6px;
     border-top: 1px solid var(--rule);
 }
 
@@ -673,10 +694,594 @@ dd {
     font-weight: 700;
 }
 
+/* ---------------------------------------------------------------- the tabs */
+
+.tabs {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 6;
+    box-sizing: border-box;
+    display: flex;
+    height: calc(var(--tabs-h) + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    border-top: 1px solid var(--rule);
+    background: #ffffff;
+}
+
+.tab {
+    flex: 1;
+    min-width: 0;
+    padding: 0 6px;
+    border: 0;
+    border-top: 2px solid transparent;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.tab[aria-selected="true"] {
+    border-top-color: var(--navy);
+    color: var(--ink);
+    font-weight: 650;
+}
+
+.tab:focus-visible,
+.link:focus-visible,
+.chart-save:focus-visible,
+.choice-option:focus-visible,
+.chart-select:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: -2px;
+}
+
+/* a link inside a text: to the method view */
+.link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--navy);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+/* ---------------------------------------------------------------- the pages (Charts, Method) */
+
+.page {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    background: #ffffff;
+}
+
+.pagebar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 7px;
+    border-bottom: 1px solid var(--rule);
+}
+
+.pagebar h1 {
+    font-size: 15px;
+    font-weight: 650;
+}
+
+.page-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 12px 12px calc(var(--tabs-h) + env(safe-area-inset-bottom, 0px) + 18px);
+}
+
+.charts,
+.method {
+    max-width: 980px;
+    margin: 0 auto;
+}
+
+/* ---- a chart */
+
+.chart-card {
+    position: relative;
+    margin-bottom: 24px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--rule);
+}
+
+.chart-card h2 {
+    /* room for the button that saves the chart */
+    min-height: 32px;
+    padding-right: 128px;
+    font-size: 17px;
+    font-weight: 650;
+}
+
+.chart-save {
+    position: absolute;
+    top: 0;
+    right: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 32px;
+    padding: 2px 9px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: #ffffff;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.chart-lead {
+    margin-top: 3px;
+    font-size: 12.5px;
+    color: #333333;
+}
+
+.chart-choices {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+    margin: 8px 0 4px;
+}
+
+.choice {
+    display: inline-flex;
+    flex-wrap: wrap;
+    overflow: hidden;
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+}
+
+.choice-option {
+    min-height: 32px;
+    padding: 3px 10px;
+    border: 0;
+    border-right: 1px solid var(--rule);
+    background: #ffffff;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.choice-option:last-child {
+    border-right: 0;
+}
+
+.choice-option[aria-pressed="true"] {
+    background: var(--navy);
+    color: #ffffff;
+}
+
+.check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    font-size: 12px;
+}
+
+.check input {
+    accent-color: var(--navy);
+}
+
+.chart-select {
+    min-height: 32px;
+    max-width: 100%;
+    font: inherit;
+    font-size: 12.5px;
+}
+
+.chart-area {
+    position: relative;
+}
+
+.chart-plot {
+    position: relative;
+    /* a finger moved across the chart reads it; moved up or down it scrolls the page */
+    touch-action: pan-y;
+    cursor: crosshair;
+}
+
+.chart-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    font-family: inherit;
+}
+
+/* the line of the year pointed at and its rings: over the drawing, which is
+   at the top of the chart's area, at the same size */
+.chart-over {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: auto;
+    pointer-events: none;
+}
+
+/* the read-out: in a narrow window, a block under the plot, its room kept */
+.chart-tip {
+    box-sizing: border-box;
+    min-height: 9.2em;
+    margin-top: 4px;
+    padding: 5px 8px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    font-size: 12px;
+}
+
+.tip-hint {
+    color: var(--muted);
+}
+
+.tip-year {
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+}
+
+.tip-row {
+    display: grid;
+    grid-template-columns: 9px 1fr auto;
+    column-gap: 7px;
+    align-items: baseline;
+}
+
+.tip-value {
+    text-align: right;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.tip-detail {
+    grid-column: 2 / 4;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.tip-note {
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.chart-legend {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 16px;
+    margin-top: 6px;
+    font-size: 12.5px;
+}
+
+.chart-legend li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.chart-styles {
+    list-style: none;
+    margin-top: 4px;
+    font-size: 12px;
+    color: #333333;
+}
+
+.chart-styles li {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: 2px;
+}
+
+.legend-sample {
+    flex: none;
+    display: inline-flex;
+    margin-top: 2px;
+}
+
+.chart-note,
+.chart-source {
+    margin-top: 5px;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+/* ---- the method view */
+
+.method {
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+.method p {
+    margin-top: 7px;
+}
+
+.method-intro {
+    color: var(--muted);
+}
+
+.method-section {
+    margin-top: 22px;
+    scroll-margin-top: 8px;
+}
+
+.method h2 {
+    padding-bottom: 3px;
+    border-bottom: 1px solid var(--rule);
+    font-size: 17px;
+    font-weight: 650;
+}
+
+.method h3 {
+    margin-top: 16px;
+    font-size: 14px;
+    font-weight: 650;
+}
+
+.method-fixed {
+    padding: 6px 10px;
+    border-left: 3px solid var(--navy);
+    background: #f6f6f6;
+}
+
+.method-table {
+    width: 100%;
+    margin-top: 9px;
+    border-collapse: collapse;
+    font-size: 12.5px;
+}
+
+.method-table caption {
+    padding-bottom: 3px;
+    color: var(--muted);
+    text-align: left;
+}
+
+.method-table th,
+.method-table td {
+    padding: 4px 10px 4px 0;
+    border-top: 1px solid var(--rule);
+    text-align: left;
+    vertical-align: top;
+    font-weight: 400;
+}
+
+.method-table thead th {
+    border-top: 0;
+    color: var(--muted);
+}
+
+.method-table tbody th {
+    font-weight: 600;
+}
+
+.method-table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.method-table .path {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+
+.method-list {
+    margin: 7px 0 0 18px;
+}
+
+.method-list li {
+    margin-top: 3px;
+}
+
+.method-classes {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    margin-top: 7px;
+}
+
+.method-classes li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.method-pages {
+    font-size: 12.5px;
+    color: var(--muted);
+}
+
+.method-pages a {
+    color: var(--navy);
+}
+
+.method-signature {
+    letter-spacing: 0.02em;
+}
+
+.method-version {
+    font-size: 12.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------- without WebGL 2: the plain map */
+
+.fallback {
+    position: absolute;
+    left: var(--gmv-left);
+    top: var(--gmv-top);
+    right: 0;
+    bottom: var(--gmv-bottom);
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    background: var(--outside);
+}
+
+.fallback-note {
+    flex: none;
+    align-self: center;
+    margin: 0 52px 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--panel);
+    font-size: 12px;
+    text-align: center;
+}
+
+.fallback-map {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    cursor: pointer;
+}
+
+.fallback-map svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+.fallback-over {
+    pointer-events: none;
+}
+
+.fb-muni {
+    fill: #eeeeee;
+    stroke: #a6a6a6;
+    stroke-width: 0.7px;
+    vector-effect: non-scaling-stroke;
+}
+
+.fb-water {
+    fill: #ffffff;
+    pointer-events: none;
+}
+
+.fb-outline {
+    fill: none;
+    stroke: #6a6a6a;
+    stroke-width: 1.3px;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+}
+
+.fb-marked {
+    fill: none;
+    stroke: #222222;
+    stroke-width: 2.25px;
+    vector-effect: non-scaling-stroke;
+}
+
+/* in a narrow window the panel of a selection lies over the bottom of the
+   map: the plain map, which cannot be moved, keeps clear of it */
+@media (max-width: 899.98px) {
+    .map-view:has(#gmv-panel) .fallback {
+        bottom: calc(var(--gmv-bottom) + 30%);
+    }
+
+    .fallback-note {
+        font-size: 11px;
+    }
+}
+
+/* no dots: nothing of the legend but the signature; no model after 2025 */
+.no-webgl .map,
+.no-webgl .model-switch,
+.no-webgl .legend-fixed,
+.no-webgl .legend-classes,
+.no-webgl .legend-fuel,
+.no-webgl .scale-row {
+    display: none;
+}
+
 /* ---------------------------------------------------------------- wide windows */
 
+/* the read-out beside the year pointed at */
+@media (min-width: 700px) {
+    .chart-tip {
+        position: absolute;
+        top: 30px;
+        z-index: 2;
+        display: none;
+        min-height: 0;
+        max-width: 340px;
+        margin-top: 0;
+        background: rgba(255, 255, 255, 0.96);
+        pointer-events: none;
+    }
+
+    .chart-tip.shown {
+        display: block;
+    }
+}
+
 @media (min-width: 900px) {
+    :root {
+        --tabs-h: 40px;
+    }
+
+    /* the tabs: at the top of the left column */
+    .tabs {
+        top: 0;
+        right: auto;
+        bottom: auto;
+        width: var(--side);
+        height: var(--tabs-h);
+        padding-bottom: 0;
+        border-top: 0;
+        border-right: 1px solid var(--rule);
+        border-bottom: 1px solid var(--rule);
+    }
+
+    .tab {
+        border-top: 0;
+        border-bottom: 2px solid transparent;
+    }
+
+    .tab[aria-selected="true"] {
+        border-bottom-color: var(--navy);
+    }
+
+    .bottom {
+        bottom: 0;
+    }
+
+    .pagebar {
+        box-sizing: border-box;
+        height: var(--tabs-h);
+        padding: 0 16px 0 calc(var(--side) + 18px);
+    }
+
+    .page-body {
+        padding: 18px 24px 36px;
+    }
+
     .header {
+        top: var(--tabs-h);
         right: auto;
         width: var(--side);
         padding: 12px 14px 10px;

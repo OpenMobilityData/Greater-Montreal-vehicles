@@ -17,12 +17,33 @@
 //! Every number here is a value of a municipality or of a named territory
 //! from the data files; none is a count of dots near the tap. The panel
 //! follows the slider.
+//!
+//! The panel is meant to be read at a glance: a count is labelled with the
+//! file's short words for what is counted and the name of its unit; the fuel
+//! classes are whole numbers (the file's expected counts, rounded) under the
+//! status line of their period; and each source is ONE short line with a
+//! link that opens the method view at the right section. The paths of the
+//! public tables are in the method view's table of sources.
 
 use leptos::prelude::*;
 
+use wasm_bindgen::JsCast;
+
+use crate::charts::municipal_source_line;
+use crate::components::method::SECTIONS;
+use crate::components::tabs::open_method;
 use crate::data::types::Values;
-use crate::i18n::{group_decimal, group_digits, T};
+use crate::i18n::{group_digits, T};
 use crate::state::{AppState, Selection};
+
+/// A short line of the panel that ends with a link to the method view.
+#[derive(Clone, PartialEq, Default)]
+struct SourceLine {
+    /// The words before the link.
+    text: String,
+    /// The section of the method view the link opens.
+    section: &'static str,
+}
 
 /// A value with what it is and where it comes from.
 #[derive(Clone, PartialEq, Default)]
@@ -30,22 +51,23 @@ struct Block {
     /// « the ring · end of 1958 », or « end of 2016 » for the municipality itself.
     heading: String,
     value: String,
-    /// What the value counts, in the data file's words.
+    /// What the value counts: the file's short words and the unit's name.
     what: String,
-    /// (label, text): the status, the source.
+    /// (label, text): the status.
     notes: Vec<(&'static str, String)>,
+    source: SourceLine,
 }
 
 /// The fuel classes of a unit and year.
 #[derive(Clone, PartialEq, Default)]
 struct FuelBlock {
-    /// What the numbers are, in the data file's words.
+    /// The heading of the block.
     what: String,
-    /// (colour, the class's name in the legend, the value).
+    /// (colour, the class's name in the legend, the value as a whole number).
     rows: Vec<(String, String, String)>,
     /// The line of the year's status.
     status: String,
-    source: String,
+    source: SourceLine,
 }
 
 #[derive(Clone, PartialEq, Default)]
@@ -66,13 +88,11 @@ struct PanelData {
 fn fuel_block(v: &Values, unit: Result<&str, &str>, year: i32, t: &T) -> Option<FuelBlock> {
     let counts = v.fuel_counts(unit, year)?;
     Some(FuelBlock {
-        what: v.fuel.what.clone(),
-        rows: counts.into_iter().map(|(legend, colour, n)| (colour.to_string(), legend.to_string(), group_decimal(n, t.thousands, t.decimal))).collect(),
+        what: t.fuel_heading.to_string(),
+        // the file's expected counts, as whole numbers
+        rows: counts.into_iter().map(|(legend, colour, n)| (colour.to_string(), legend.to_string(), group_digits(n.round() as i64, t.thousands))).collect(),
         status: v.fuel_line(year).unwrap_or_default().to_string(),
-        source: match unit {
-            Ok(_) => v.fuel.by_municipality_source.clone(),
-            Err(_) => v.fuel.by_part_source.clone(),
-        },
+        source: SourceLine { text: t.src_fuel_lead.to_string(), section: "fuel" },
     })
 }
 
@@ -90,8 +110,9 @@ fn municipality_panel(v: &Values, code: &str, year: i32, in_model: bool, t: &T) 
             d.blocks.push(Block {
                 heading: format!("{} {year}", t.end_of),
                 value: group_digits(n, t.thousands),
-                what: v.by_municipality.what.clone(),
-                notes: vec![(t.source, v.by_municipality.source.clone())],
+                what: format!("{} · {}", v.by_year.what_short, m.name),
+                notes: Vec::new(),
+                source: SourceLine { text: municipal_source_line(year, t).to_string(), section: "sources" },
             });
             d.fuel = fuel_block(v, Ok(code), year, t);
         }
@@ -105,8 +126,9 @@ fn municipality_panel(v: &Values, code: &str, year: i32, in_model: bool, t: &T) 
                 d.blocks.push(Block {
                     heading: format!("{territory} · {} {year}", t.end_of),
                     value: group_digits(n, t.thousands),
-                    what: v.by_year.what_short.clone(),
-                    notes: vec![(t.status, status.to_string()), (t.source, v.part_series(&m.part)?.source.clone())],
+                    what: format!("{} · {territory}", v.by_year.what_short),
+                    notes: vec![(t.status, status.to_string())],
+                    source: SourceLine { text: t.src_part_lead.to_string(), section: "sources" },
                 });
             }
             d.fuel = fuel_block(v, Err(&m.part), year, t);
@@ -140,10 +162,19 @@ fn safe_colour(colour: &str) -> &str {
     }
 }
 
+/// A source line as HTML: its words, then the link to the method view (a
+/// line that ends with « see » takes the link's word after a space, any
+/// other after a middle dot). The link is a button that carries the
+/// section's identifier; the panel listens for it.
+fn source_html(line: &SourceLine, method: &str) -> String {
+    let joiner = if line.text.ends_with("see") { " " } else { " · " };
+    format!("<p class=\"info-note info-source\">{}{joiner}<button type=\"button\" class=\"link\" data-section=\"{}\">{}</button></p>", esc(&line.text), esc(line.section), esc(method))
+}
+
 /// The body of the panel as HTML. Every text is escaped: the panel is
 /// written in one go at each change (a year step with a panel open replaces
 /// one block of text, not forty nodes one by one).
-fn body_html(d: &PanelData, source_label: &str) -> String {
+fn body_html(d: &PanelData, method: &str) -> String {
     use std::fmt::Write;
     let mut h = String::with_capacity(1024);
     if !d.title.is_empty() {
@@ -173,10 +204,11 @@ fn body_html(d: &PanelData, source_label: &str) -> String {
         for (label, text) in &b.notes {
             let _ = write!(h, "<p class=\"info-note\"><span class=\"info-label\">{}:</span> {}</p>", esc(label), esc(text));
         }
+        h.push_str(&source_html(&b.source, method));
         h.push_str("</section>");
     }
     if let Some(f) = &d.fuel {
-        let _ = write!(h, "<section class=\"info-block\"><p class=\"info-what\">{}</p><ul class=\"info-fuel\">", esc(&f.what));
+        let _ = write!(h, "<section class=\"info-block\"><p class=\"info-heading\">{}</p><ul class=\"info-fuel\">", esc(&f.what));
         for (colour, legend, value) in &f.rows {
             let _ = write!(
                 h,
@@ -186,13 +218,7 @@ fn body_html(d: &PanelData, source_label: &str) -> String {
                 esc(value)
             );
         }
-        let _ = write!(
-            h,
-            "</ul><p class=\"info-note\">{}</p><p class=\"info-note\"><span class=\"info-label\">{}:</span> {}</p></section>",
-            esc(&f.status),
-            esc(source_label),
-            esc(&f.source)
-        );
+        let _ = write!(h, "</ul><p class=\"info-note\">{}</p>{}</section>", esc(&f.status), source_html(&f.source, method));
     }
     if let Some(text) = &d.closing {
         let _ = write!(h, "<p class=\"info-closing\">{}</p>", esc(text));
@@ -228,7 +254,14 @@ pub fn SelectionPanel() -> impl IntoView {
     let close = move |_| state.map.with_value(|map| map.select(None));
     let shown = move || data.with(|d| d.is_some());
     let kind = move || data.with(|d| d.as_ref().map(|d| d.kind).unwrap_or_default());
-    let body = move || data.with(|d| d.as_ref().map(|d| body_html(d, t().source)).unwrap_or_default());
+    let body = move || data.with(|d| d.as_ref().map(|d| body_html(d, t().tab_method)).unwrap_or_default());
+    // a link of the body: open the method view at its section
+    let follow = move |ev: leptos::ev::MouseEvent| {
+        let section = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).and_then(|e| e.get_attribute("data-section"));
+        if let Some(id) = section.and_then(|s| SECTIONS.into_iter().find(|id| *id == s)) {
+            open_method(state, id);
+        }
+    };
     view! {
         <Show when=shown>
             <aside id="gmv-panel" class="panel info" aria-label=move || t().selection>
@@ -240,7 +273,7 @@ pub fn SelectionPanel() -> impl IntoView {
                         </svg>
                     </button>
                 </div>
-                <div class="info-body" inner_html=body></div>
+                <div class="info-body" inner_html=body on:click=follow></div>
             </aside>
         </Show>
     }
@@ -256,7 +289,37 @@ mod tests {
         assert_eq!(safe_colour("#1b3a6b"), "#1b3a6b");
         assert_eq!(safe_colour("red;background:url(x)"), "");
         let d = PanelData { kind: "K", title: "<script>".into(), lead: vec!["a & b".into()], ..Default::default() };
-        let html = body_html(&d, "Source");
+        let html = body_html(&d, "Method");
         assert!(html.contains("&lt;script&gt;") && !html.contains("<script>") && html.contains("a &amp; b"));
+    }
+
+    #[test]
+    fn the_panel_reads_at_a_glance() {
+        use crate::i18n::EN;
+        use std::path::PathBuf;
+        let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "static", "data", "values.json"].iter().collect();
+        let v: Values = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        // a municipal count: the short words and the unit's name; whole numbers; one short source line with its link
+        let d = municipality_panel(&v, "58227", 2016, false, &EN).unwrap();
+        let html = body_html(&d, EN.tab_method);
+        println!("{html}");
+        assert!(html.contains("registered motor vehicles of every kind · Longueuil"));
+        assert!(html.contains("153,533") && html.contains("151,951") && html.contains("1,382") && html.contains(">201<"));
+        assert!(html.contains("SAAQ, vehicles in circulation: open data · <button type=\"button\" class=\"link\" data-section=\"sources\">Method</button>"));
+        assert!(html.contains("SAAQ, fuel field of the vehicle files; see <button type=\"button\" class=\"link\" data-section=\"fuel\">Method</button>"));
+        assert!(html.contains(v.fuel_line(2016).unwrap()));
+        // no path of a table, no technical sentence of the file
+        assert!(!html.contains(".csv") && !html.contains(&v.by_municipality.what) && !html.contains(&v.fuel.what) && !html.contains("151,950.574"));
+        // the later years: the files released under the Act
+        let html = body_html(&municipality_panel(&v, "58227", 2024, false, &EN).unwrap(), EN.tab_method);
+        assert!(html.contains("SAAQ, files released under the Act (03.06.34729) · <button"));
+        // the value of a part: the year's status and « sources: see Method »
+        let html = body_html(&municipality_panel(&v, "58227", 1958, false, &EN).unwrap(), EN.tab_method);
+        assert!(html.contains("registered motor vehicles of every kind · the ring") && html.contains("61,649"));
+        assert!(html.contains("Status:</span> estimate from published counts of a larger area"));
+        assert!(html.contains("sources: see <button type=\"button\" class=\"link\" data-section=\"sources\">Method</button>") && !html.contains(".csv"));
+        for block in d.blocks.iter().map(|b| b.source.section).chain(d.fuel.iter().map(|f| f.source.section)) {
+            assert!(SECTIONS.contains(&block));
+        }
     }
 }

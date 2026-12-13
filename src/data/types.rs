@@ -11,12 +11,52 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 pub struct Values {
     pub signature: String,
+    /// The public repository the paths of every « source » are inside.
+    pub source_repository: String,
     pub territories: Territories,
     pub by_year: ByYear,
     pub municipalities: Municipalities,
     pub by_municipality: ByMunicipality,
     pub fuel: Fuel,
     pub model_after_2025: ModelAfter,
+    /// Vehicles per 1,000 residents: a few series, each for a named territory.
+    pub per_1000_residents: PerThousand,
+}
+
+/// Registered vehicles per 1,000 residents, where a public table gives it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PerThousand {
+    pub what: String,
+    /// The file's own note on these rates.
+    pub note: String,
+    pub series: Vec<RateSeries>,
+}
+
+/// One public table of rates: its territory, its residents, its columns under
+/// their own names (parallel to `years`; `None` where the cell is empty).
+#[derive(Debug, Clone, Deserialize)]
+pub struct RateSeries {
+    pub territory: String,
+    pub residents: String,
+    pub years: Vec<i32>,
+    pub columns: HashMap<String, Vec<Option<f64>>>,
+    pub source: String,
+}
+
+impl RateSeries {
+    /// The names of the columns that hold rates, in the order of `source`
+    /// (the table's own order): the columns whose name says « per 1000 ».
+    pub fn rate_columns(&self) -> Vec<&str> {
+        let listed = self.source.split_once(": columns ").map(|(_, c)| c).unwrap_or("");
+        listed.split(", ").map(str::trim).filter(|c| c.contains("per_1000") && self.columns.contains_key(*c)).collect()
+    }
+
+    /// The names of the other columns, in the same order: what the rates
+    /// are made of (the residents; for one table, the vehicles too).
+    pub fn other_columns(&self) -> Vec<&str> {
+        let listed = self.source.split_once(": columns ").map(|(_, c)| c).unwrap_or("");
+        listed.split(", ").map(str::trim).filter(|c| !c.contains("per_1000") && self.columns.contains_key(*c)).collect()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,6 +125,7 @@ pub struct ModelAfter {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelDots {
+    pub source: String,
     pub years: Vec<i32>,
     /// The number in the model's picture at the end of each year.
     pub remaining: Vec<i64>,
@@ -98,6 +139,9 @@ pub struct ModelDots {
 pub struct StatusWording {
     /// The status line of the video for each year.
     pub wording: Vec<String>,
+    /// The line style of the video's strip for each year (« solid », « long
+    /// dashes », « short dashes »).
+    pub strip_line: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -124,6 +168,10 @@ pub struct Fuel {
 #[derive(Debug, Clone, Deserialize)]
 pub struct FuelCounts {
     pub vehicles: HashMap<String, Vec<f64>>,
+    /// The class's share of the unit's vehicles (0 to 1); `None` where the
+    /// table's cell is empty.
+    #[serde(default)]
+    pub share: HashMap<String, Vec<Option<f64>>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -134,10 +182,14 @@ pub struct FuelClass {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FuelPeriod {
+    /// The period's years as the method page writes them (« 2011–2016 »).
+    pub years: String,
     pub from: i32,
     pub to: i32,
     /// The status code of `Fuel::status` these years carry.
     pub status_in_table: String,
+    /// What gives each municipality's counts by class in these years.
+    pub what_gives_the_counts: String,
     /// The line the video shows on its frames during these years.
     pub line_on_the_frame: String,
 }
@@ -328,7 +380,14 @@ pub struct Municipality {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Highways {
+    pub sources: HighwaySources,
     pub pieces: Vec<HighwayPiece>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HighwaySources {
+    /// The public table of the pieces.
+    pub table: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -357,6 +416,8 @@ pub struct HighwayPiece {
 pub struct Markers {
     /// The fixed note shown with the markers.
     pub note: Bilingual,
+    /// The tables of the markers, one for each language.
+    pub sources: Bilingual,
     pub markers: Vec<Marker>,
 }
 

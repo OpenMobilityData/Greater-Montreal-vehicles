@@ -14,6 +14,12 @@
 //! A frame is drawn only when something changed: every change marks the map
 //! dirty and asks for one animation frame; play, gestures and the measuring
 //! runs draw every frame.
+//!
+//! And only while the Map tab is shown (`set_active`): with another tab on
+//! screen no animation frame is asked for and nothing is drawn; what changes
+//! meanwhile (a year or a selection restored from the address, data that
+//! arrive) is drawn when the map is shown again. `window.gmvFrames()` gives
+//! the number of frames drawn since the page was loaded, for test drivers.
 
 pub mod basemap;
 pub mod camera;
@@ -35,7 +41,7 @@ use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 use crate::data::grid::TIME_UNITS;
 use crate::data::types::{Highways, Markers, Outlines, Values};
 use basemap::LevelBuilder;
-use crate::state::{Fragment, ModelStatus, PerfLine, ScaleBar, Selection, Test, FIRST_YEAR, LAST_YEAR};
+use crate::state::{Fragment, ModelStatus, PerfLine, ScaleBar, Selection, Tab, Test, FIRST_YEAR, LAST_YEAR};
 use camera::{Bounds, Camera, Viewport, CLOSEST_M_PER_PX, ZOOM_STEP};
 use dots::{DotBuffer, DotsLayer, ModelDraw};
 use gl::{DrawStats, Frame, Highlight, Marked, Renderer};
@@ -83,6 +89,9 @@ pub struct MapSignals {
     pub selection: RwSignal<Option<Selection>>,
     pub model: RwSignal<ModelStatus>,
     pub markers_shown: RwSignal<u64>,
+    /// The tab shown (read for the address; the map is told of a change by
+    /// `set_active`).
+    pub tab: RwSignal<Tab>,
 }
 
 /// The times of the steps that bring the model after 2025 to the graphics
@@ -247,6 +256,10 @@ struct MapCore {
     model_load: Option<ModelTimes>,
     /// The browser took the WebGL context away (it may give it back).
     context_lost: bool,
+    /// The Map tab is shown: frames are asked for and drawn only then.
+    active: bool,
+    /// The frames drawn since the page was loaded.
+    frames: Rc<Cell<u64>>,
 }
 
 fn now_ms() -> f64 {
@@ -489,6 +502,7 @@ impl MapCore {
         let t0 = if timed { now_ms() } else { 0.0 };
         self.stats = r.draw(&frame);
         self.dirty = false;
+        self.frames.set(self.frames.get() + 1);
         if timed {
             // read one pixel back: the call returns only when the graphics
             // card has drawn the frame, which times the drawing itself
@@ -788,6 +802,11 @@ impl MapCore {
                 self.ready_flagged = true;
                 set_global("gmvReady", &JsValue::TRUE);
             }
+        } else if self.renderer.is_none() && !self.context_lost {
+            // without WebGL 2 nothing is drawn here (the plain map follows
+            // the year by itself); the clock of play runs all the same
+            self.dirty = false;
+            self.last_frame_ms = Some(now);
         }
 
         ui.again = self.playing || self.zoom_anim.is_some() || self.script.is_some() || self.fade_anim.is_some();
@@ -901,7 +920,14 @@ impl MapHandle {
             model_counts: None,
             model_load: None,
             context_lost: false,
+            active: fragment.tab == Tab::Map,
+            frames: Rc::new(Cell::new(0)),
         };
+        // for test drivers: the number of frames drawn so far
+        let frames = core.frames.clone();
+        let counter = Closure::<dyn Fn() -> f64>::new(move || frames.get() as f64);
+        set_global("gmvFrames", counter.as_ref());
+        counter.forget();
         let handle = MapHandle(Rc::new(Inner {
             core: RefCell::new(core),
             raf: RefCell::new(None),
@@ -930,7 +956,8 @@ impl MapHandle {
     fn request_frame(&self) {
         {
             let mut core = self.0.core.borrow_mut();
-            if core.scheduled {
+            // with another tab on screen no frame is asked for
+            if core.scheduled || !core.active {
                 return;
             }
             core.scheduled = true;
@@ -944,9 +971,53 @@ impl MapHandle {
         let ui = {
             let mut core = self.0.core.borrow_mut();
             core.scheduled = false;
+            if !core.active {
+                // a frame asked for just before the tab changed
+                return;
+            }
             core.step(now)
         };
         self.apply(ui);
+    }
+
+    /// The Map tab is shown (`true`) or another tab is (`false`). Leaving
+    /// the map completes a year in play, as a pause does, and stops every
+    /// animation; coming back fits the canvas again and draws one frame.
+    pub fn set_active(&self, on: bool) {
+        let (signals, year) = {
+            let mut guard = self.0.core.borrow_mut();
+            let core = &mut *guard;
+            if core.active == on {
+                return;
+            }
+            core.active = on;
+            if on {
+                core.dirty = true;
+                core.last_continuous = false;
+            } else {
+                if core.playing {
+                    core.playing = false;
+                    let last = core.year_range().1;
+                    core.t = (core.t - 1e-9).ceil().min(last as f64 + 1.0);
+                }
+                core.zoom_anim = None;
+                core.pointers.clear();
+                core.press = None;
+            }
+            (core.signals, core.year())
+        };
+        if on {
+            self.on_resize();
+            self.request_frame();
+        } else {
+            if signals.playing.get_untracked() {
+                signals.playing.set(false);
+            }
+            if signals.year.get_untracked() != year {
+                signals.year.set(year);
+            }
+        }
+        self.schedule_address();
     }
 
     /// Tell the page what a frame changed, and ask for the next one.
@@ -1031,6 +1102,7 @@ impl MapHandle {
                 lang: Some(core.signals.lang.get_untracked()),
                 model: core.model_wanted,
                 selection: core.selection.clone(),
+                tab: core.signals.tab.get_untracked(),
             }
         };
         if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
@@ -1080,6 +1152,12 @@ impl MapHandle {
                 Err(e) => {
                     web_sys::console::error_1(&JsValue::from_str(&format!("WebGL 2: {e}")));
                     core.signals.webgl.set(false);
+                    // without the dots there is no picture of the model after 2025
+                    if core.model_wanted {
+                        core.model_wanted = false;
+                        core.model_year_wanted = None;
+                        core.signals.model.set(ModelStatus::Off);
+                    }
                 }
             }
             core.canvas = Some(canvas.clone());
@@ -1305,6 +1383,10 @@ impl MapHandle {
     }
 
     fn on_resize(&self) {
+        if !self.0.core.borrow().active {
+            // another tab is shown: the canvas is fitted when the map comes back
+            return;
+        }
         self.measure_panels();
         let ui = {
             let mut core = self.0.core.borrow_mut();
@@ -1593,6 +1675,10 @@ impl MapHandle {
             let mut guard = self.0.core.borrow_mut();
             let core = &mut *guard;
             if core.script.is_some() || core.model_wanted == on {
+                return;
+            }
+            if on && core.renderer.is_none() && !core.context_lost {
+                // no WebGL 2: there are no dots, and no picture of the model
                 return;
             }
             core.model_wanted = on;

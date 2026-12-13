@@ -1,0 +1,1046 @@
+//! The charts: what each one draws, built from `values.json` alone, and its
+//! drawing as SVG text. NO web dependency here: the same functions draw the
+//! chart on the page, write the picture that is exported, and are tested
+//! natively against the data file.
+//!
+//! Four charts:
+//! - (a) the long record: one line each for the island of Montréal, Laval,
+//!   the ring and the 82 together; the style of the line follows the status
+//!   of each year for that territory (`status_kind`);
+//! - (b) the fuel classes: hybrid and battery-electric vehicles as shares of
+//!   all vehicles of one part;
+//! - (c) vehicles per 1,000 residents: one public table at a time, never two
+//!   territories on one plot;
+//! - (d) the model after 2025, on its own, never joined to (a).
+//!
+//! Every number and status is read from the file; the app computes only the
+//! percentage of a share (× 100) and the whole number nearest an expected
+//! count.
+
+use crate::data::types::{Markers, Series as PartSeries, Values};
+use crate::i18n::{group_digits, Lang, T};
+
+/// How a year is drawn on the long record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LineKind {
+    /// A count.
+    Solid,
+    /// An estimate from counts of a larger area.
+    Dashed,
+    /// An interpolated or scaled value: a model.
+    Dotted,
+}
+
+impl LineKind {
+    pub const ALL: [LineKind; 3] = [LineKind::Solid, LineKind::Dashed, LineKind::Dotted];
+
+    /// The SVG attributes of the stroke.
+    fn stroke(self) -> &'static str {
+        match self {
+            LineKind::Solid => "",
+            LineKind::Dashed => " stroke-dasharray=\"7 4\"",
+            LineKind::Dotted => " stroke-dasharray=\"0.1 4.4\"",
+        }
+    }
+}
+
+/// The style of a year from its status in `values.json`: a status that says
+/// « model » or « interpolated » is dotted; one that starts with « estimate »
+/// is dashed; a count (« count », « published count », « count as printed »,
+/// « sum of published rows ») is solid. `None` for a status this rule does
+/// not know (a test checks that the file has none).
+pub fn status_kind(status: &str) -> Option<LineKind> {
+    if status.contains("model") || status.starts_with("interpolated") {
+        Some(LineKind::Dotted)
+    } else if status.starts_with("estimate") {
+        Some(LineKind::Dashed)
+    } else if status.contains("count") || status.contains("published rows") {
+        Some(LineKind::Solid)
+    } else {
+        None
+    }
+}
+
+/// One year of a series.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Point {
+    pub year: i32,
+    pub y: f64,
+    pub kind: LineKind,
+    /// The value as the read-out shows it.
+    pub value: String,
+    /// What the read-out adds: the year's status, a count, a source line.
+    pub detail: String,
+    /// The row before this one in its table has a value too: the two are
+    /// joined by a segment (no segment runs across an empty cell).
+    pub joins: bool,
+}
+
+/// The rows of a table as points: a row without a value gives no point, and
+/// the point after it is not joined to the one before.
+fn points_of(rows: impl Iterator<Item = (i32, Option<(f64, LineKind, String, String)>)>) -> Vec<Point> {
+    let mut out = Vec::new();
+    let mut before = false;
+    for (year, row) in rows {
+        match row {
+            Some((y, kind, value, detail)) => {
+                out.push(Point { year, y, kind, value, detail, joins: before });
+                before = true;
+            }
+            None => before = false,
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Series {
+    pub label: String,
+    pub colour: String,
+    /// The sum of the others (the 82 together; all the classes): drawn stronger.
+    pub strong: bool,
+    pub points: Vec<Point>,
+}
+
+/// A run of years marked on the plot (the periods of the fuel record).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Band {
+    pub from: i32,
+    pub to: i32,
+    /// The label on the plot (the years, as the file writes them).
+    pub label: String,
+    /// The file's wording for these years.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    /// Whole numbers of vehicles or dots.
+    Count,
+    /// Percentages.
+    Percent,
+    /// Vehicles per 1,000 residents.
+    Rate,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chart {
+    pub series: Vec<Series>,
+    pub first_year: i32,
+    pub last_year: i32,
+    pub log: bool,
+    pub axis: Axis,
+    pub bands: Vec<Band>,
+    /// Small ticks along the years (the first year of each marker).
+    pub ticks: Vec<i32>,
+    /// Lines the read-out adds for a year (the fuel status line of the
+    /// period; the markers listed at that year end).
+    pub year_notes: Vec<(i32, String)>,
+}
+
+/// The colours of the territories on the long record. The 82 together, the
+/// sum, is drawn in the ink; the three parts and a selected municipality in
+/// four hues that stay apart for the common forms of colour blindness
+/// (checked pair by pair). None is a colour of the fuel classes.
+pub const INK: &str = "#222222";
+pub const COLOUR_ISLAND: &str = "#257de0";
+pub const COLOUR_LAVAL: &str = "#ec4647";
+pub const COLOUR_RING: &str = "#008a17";
+pub const COLOUR_MUNICIPALITY: &str = "#f2a600";
+/// The columns of a table of rates, in the table's order.
+pub const RATE_COLOURS: [&str; 6] = ["#257de0", "#ec4647", "#008a17", "#f2a600", "#666666", "#9a9a9a"];
+
+/// The keys of the four territories, in the order of the legend.
+pub const PARTS: [&str; 4] = ["all82", "island", "laval", "ring"];
+
+fn part_colour(part: &str) -> &'static str {
+    match part {
+        "island" => COLOUR_ISLAND,
+        "laval" => COLOUR_LAVAL,
+        "ring" => COLOUR_RING,
+        _ => INK,
+    }
+}
+
+fn part_points(years: &[i32], s: &PartSeries, t: &T) -> Vec<Point> {
+    points_of(years.iter().zip(&s.values).zip(&s.status).map(|((&year, &v), status)| {
+        // a status the rule does not know is drawn as the least certain
+        (year, Some((v as f64, status_kind(status).unwrap_or(LineKind::Dotted), group_digits(v, t.thousands), status.clone())))
+    }))
+}
+
+/// The last year of the SAAQ's open data on vehicles in circulation; the
+/// counts by municipality of the later years come from the files released
+/// under the Act (the two proposed source lines of a municipal count).
+pub const LAST_OPEN_DATA_YEAR: i32 = 2022;
+
+/// The proposed source line of a municipal count of `year`: the open data
+/// to the last year they cover, the files released under the Act after it.
+pub fn municipal_source_line(year: i32, t: &T) -> &'static str {
+    if year <= LAST_OPEN_DATA_YEAR {
+        t.src_muni_open
+    } else {
+        t.src_muni_released
+    }
+}
+
+/// (a) The long record: the 82 together, the island of Montréal, Laval, the
+/// ring; and, when a municipality is selected on the map, its own counts for
+/// the years the public table has, as a fifth line.
+pub fn long_record(v: &Values, municipality: Option<&str>, log: bool, markers: Option<&Markers>, lang: Lang) -> Chart {
+    let t = lang.t();
+    let years = &v.by_year.years;
+    let mut series: Vec<Series> = PARTS
+        .iter()
+        .filter_map(|part| {
+            let s = v.part_series(part)?;
+            Some(Series { label: s.territory.clone(), colour: part_colour(part).to_string(), strong: *part == "all82", points: part_points(years, s, t) })
+        })
+        .collect();
+    if let Some(m) = municipality.and_then(|code| v.municipality(code)) {
+        let points = points_of(v.by_municipality.years.iter().map(|&year| {
+            (year, v.municipal_count(&m.code, year).map(|n| (n as f64, LineKind::Solid, group_digits(n, t.thousands), municipal_source_line(year, t).to_string())))
+        }));
+        if !points.is_empty() {
+            series.push(Series { label: m.name.clone(), colour: COLOUR_MUNICIPALITY.to_string(), strong: false, points });
+        }
+    }
+    let mut ticks = Vec::new();
+    let mut year_notes = Vec::new();
+    if let Some(markers) = markers {
+        for m in &markers.markers {
+            if ticks.last() != Some(&m.first_year) {
+                ticks.push(m.first_year);
+            }
+        }
+        for &year in years {
+            // the markers listed at a still picture of the end of the year
+            for m in markers.markers.iter().filter(|m| m.shown_at(year as f64 + 1.0)) {
+                year_notes.push((year, format!("{} {}", m.years, m.text(lang))));
+            }
+        }
+    }
+    Chart { series, first_year: v.first_year(), last_year: v.last_year(), log, axis: Axis::Count, bands: Vec::new(), ticks, year_notes }
+}
+
+/// A share of the file (0 to 1) as a percentage for the read-out.
+pub fn percent_text(share: f64, t: &T) -> String {
+    let p = share * 100.0;
+    let text = if p >= 0.1 { format!("{p:.2}") } else { format!("{p:.3}") };
+    format!("{}\u{a0}%", text.replace('.', t.decimal))
+}
+
+/// (b) The fuel classes of a part: hybrid and battery-electric vehicles as
+/// shares of all vehicles of that part (the file's own shares, × 100); the
+/// read-out adds the count (the file's expected count, as a whole number)
+/// and the status line of the year's period.
+pub fn fuel_shares(v: &Values, part: &str, t: &T) -> Chart {
+    let years = &v.fuel.years;
+    let mut series = Vec::new();
+    if let Some(counts) = v.fuel.by_part.get(part) {
+        // every class but the first of the file's order (the large one)
+        for name in v.fuel.class_order.iter().skip(1) {
+            let (Some(class), Some(shares), Some(vehicles)) = (v.fuel.classes.get(name), counts.share.get(name), counts.vehicles.get(name)) else {
+                continue;
+            };
+            let points = points_of(years.iter().enumerate().map(|(i, &year)| {
+                let row = shares.get(i).copied().flatten().zip(vehicles.get(i).copied());
+                (year, row.map(|(share, n)| (share * 100.0, LineKind::Solid, percent_text(share, t), group_digits(n.round() as i64, t.thousands))))
+            }));
+            series.push(Series { label: class.legend.clone(), colour: class.colour.clone(), strong: false, points });
+        }
+    }
+    let bands = v.fuel.periods.iter().map(|p| Band { from: p.from, to: p.to, label: p.years.clone(), text: p.line_on_the_frame.clone() }).collect();
+    let year_notes = years.iter().filter_map(|&y| v.fuel_line(y).map(|line| (y, line.to_string()))).collect();
+    Chart {
+        series,
+        first_year: years.first().copied().unwrap_or(2011),
+        last_year: years.last().copied().unwrap_or(2025),
+        log: false,
+        axis: Axis::Percent,
+        bands,
+        ticks: Vec::new(),
+        year_notes,
+    }
+}
+
+/// A column's name as a label: the table's own name, its underscores as spaces.
+pub fn column_label(name: &str) -> String {
+    name.replace('_', " ")
+}
+
+/// (c) Vehicles per 1,000 residents: the columns of ONE of the file's
+/// tables, which is for one territory.
+pub fn rates(v: &Values, index: usize, t: &T) -> Option<Chart> {
+    let s = v.per_1000_residents.series.get(index)?;
+    let series = s
+        .rate_columns()
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| {
+            // the value with the file's digits
+            let points = points_of(s.years.iter().zip(&s.columns[name]).map(|(&year, value)| (year, value.map(|x| (x, LineKind::Solid, format!("{x:?}").replace('.', t.decimal), String::new())))));
+            Series { label: column_label(name), colour: RATE_COLOURS[i.min(RATE_COLOURS.len() - 1)].to_string(), strong: false, points }
+        })
+        .collect();
+    // the read-out adds the table's other columns for the year (the
+    // residents; for one table, the vehicles the rate is made of), under
+    // their own names
+    let mut year_notes = Vec::new();
+    for name in s.other_columns() {
+        for (&year, value) in s.years.iter().zip(&s.columns[name]) {
+            if let Some(x) = value {
+                let text = if x.fract() == 0.0 { group_digits(*x as i64, t.thousands) } else { format!("{x:?}").replace('.', t.decimal) };
+                year_notes.push((year, format!("{}: {text}", column_label(name))));
+            }
+        }
+    }
+    Some(Chart {
+        series,
+        first_year: *s.years.first()?,
+        last_year: *s.years.last()?,
+        log: false,
+        axis: Axis::Rate,
+        bands: Vec::new(),
+        ticks: Vec::new(),
+        year_notes,
+    })
+}
+
+/// (d) The model after 2025: the dots in the model's picture at each year
+/// end, in total and by class. Never joined to the long record.
+pub fn model(v: &Values, log: bool, t: &T) -> Chart {
+    let d = &v.model_after_2025.dots_in_the_picture;
+    let line = |label: String, colour: String, strong: bool, values: &[i64]| Series {
+        label,
+        colour,
+        strong,
+        points: points_of(d.years.iter().zip(values).map(|(&year, &n)| (year, Some((n as f64, LineKind::Solid, group_digits(n, t.thousands), String::new()))))),
+    };
+    let mut series = vec![line(t.model_count_label.to_string(), INK.to_string(), true, &d.remaining)];
+    let by_class = [&d.remaining_other, &d.remaining_hybrid, &d.remaining_bev];
+    for (name, values) in v.fuel.class_order.iter().zip(by_class) {
+        if let Some(class) = v.fuel.classes.get(name) {
+            series.push(line(class.legend.clone(), class.colour.clone(), false, values));
+        }
+    }
+    Chart {
+        series,
+        first_year: d.years.first().copied().unwrap_or(2025),
+        last_year: d.years.last().copied().unwrap_or(2066),
+        log,
+        axis: Axis::Count,
+        bands: Vec::new(),
+        ticks: Vec::new(),
+        year_notes: Vec::new(),
+    }
+}
+
+/// The statuses of the file that are drawn in each style, in the file's own
+/// words, in the order they first appear (the 82 together first).
+pub fn styles_in_the_file(v: &Values) -> Vec<(LineKind, Vec<String>)> {
+    let mut out: Vec<(LineKind, Vec<String>)> = LineKind::ALL.iter().map(|k| (*k, Vec::new())).collect();
+    for part in PARTS {
+        let Some(s) = v.part_series(part) else {
+            continue;
+        };
+        for status in &s.status {
+            let kind = status_kind(status).unwrap_or(LineKind::Dotted);
+            let list = &mut out.iter_mut().find(|(k, _)| *k == kind).unwrap().1;
+            if !list.contains(status) {
+                list.push(status.clone());
+            }
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ drawing
+
+/// The size of the drawing and its margins, in the units of its `viewBox`
+/// (CSS pixels when the drawing is shown at its own size).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layout {
+    pub w: f64,
+    pub h: f64,
+    pub pad_l: f64,
+    pub pad_r: f64,
+    pub pad_t: f64,
+    pub pad_b: f64,
+    pub font: f64,
+}
+
+impl Layout {
+    /// A wide window, and the exported picture.
+    pub const WIDE: Layout = Layout { w: 900.0, h: 400.0, pad_l: 52.0, pad_r: 18.0, pad_t: 24.0, pad_b: 30.0, font: 12.0 };
+    /// A phone held upright.
+    pub const NARROW: Layout = Layout { w: 380.0, h: 300.0, pad_l: 40.0, pad_r: 12.0, pad_t: 22.0, pad_b: 26.0, font: 11.0 };
+
+    pub fn plot_w(&self) -> f64 {
+        self.w - self.pad_l - self.pad_r
+    }
+
+    pub fn plot_h(&self) -> f64 {
+        self.h - self.pad_t - self.pad_b
+    }
+}
+
+/// A row of the read-out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HoverRow {
+    pub colour: String,
+    pub label: String,
+    pub value: String,
+    pub detail: String,
+    /// Where the point is on the drawing.
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hover {
+    pub year: i32,
+    /// The place of the year on the drawing.
+    pub x: f64,
+    pub rows: Vec<HoverRow>,
+    pub notes: Vec<String>,
+}
+
+fn esc(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// `#rrggbb`, or the ink: a colour of the data file goes into an attribute.
+fn safe_colour(colour: &str) -> &str {
+    if colour.len() == 7 && colour.starts_with('#') && colour[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+        colour
+    } else {
+        INK
+    }
+}
+
+/// A round step (1, 2, 2.5 or 5 × a power of ten) that gives at most `most`
+/// steps up to `max`.
+fn round_step(max: f64, most: usize) -> f64 {
+    if !(max > 0.0) {
+        return 1.0;
+    }
+    let raw = max / most as f64;
+    let power = 10f64.powf(raw.log10().floor());
+    for m in [1.0, 2.0, 2.5, 5.0, 10.0] {
+        if m * power >= raw - 1e-12 {
+            return m * power;
+        }
+    }
+    10.0 * power
+}
+
+impl Chart {
+    fn y_max_data(&self) -> f64 {
+        self.series.iter().flat_map(|s| s.points.iter().map(|p| p.y)).fold(0.0, f64::max)
+    }
+
+    /// The top of the vertical axis and the values of its ticks.
+    pub fn y_ticks(&self) -> (f64, Vec<f64>) {
+        let max = self.y_max_data();
+        if self.log {
+            // powers of ten from 1 to the first at or above the largest value
+            let top = max.max(10.0).log10().ceil() as i32;
+            return (10f64.powi(top), (0..=top).map(|e| 10f64.powi(e)).collect());
+        }
+        let step = round_step(max.max(1e-9), 6);
+        let n = (max / step - 1e-9).ceil().max(1.0) as usize;
+        (step * n as f64, (0..=n).map(|i| step * i as f64).collect())
+    }
+
+    /// A value of the vertical axis as a tick label: in full under 10,000,
+    /// compact on an axis that reaches it.
+    pub fn tick_label(&self, value: f64, top: f64, t: &T) -> String {
+        let decimal = |x: f64| {
+            let text = format!("{x:.2}");
+            text.trim_end_matches('0').trim_end_matches('.').replace('.', t.decimal)
+        };
+        match self.axis {
+            Axis::Percent => format!("{}\u{a0}%", decimal(value)),
+            Axis::Rate => decimal(value),
+            Axis::Count => {
+                if top < 10_000.0 {
+                    group_digits(value.round() as i64, t.thousands)
+                } else if value >= 1_000_000.0 {
+                    format!("{}{}", decimal(value / 1_000_000.0), t.million_suffix)
+                } else if value >= 1_000.0 {
+                    format!("{}{}", decimal(value / 1_000.0), t.thousand_suffix)
+                } else {
+                    decimal(value)
+                }
+            }
+        }
+    }
+
+    pub fn x_of(&self, l: &Layout, year: f64) -> f64 {
+        let span = (self.last_year - self.first_year).max(1) as f64;
+        l.pad_l + (year - self.first_year as f64) / span * l.plot_w()
+    }
+
+    /// The height of a value on the drawing; `None` for a value the scale
+    /// cannot place (zero or less on the logarithmic scale).
+    pub fn y_of(&self, l: &Layout, top: f64, value: f64) -> Option<f64> {
+        let frac = if self.log {
+            if value < 1.0 {
+                return None;
+            }
+            value.log10() / top.log10()
+        } else {
+            value / top
+        };
+        Some(l.pad_t + l.plot_h() * (1.0 - frac))
+    }
+
+    /// The years labelled along the horizontal axis.
+    pub fn x_ticks(&self, l: &Layout) -> Vec<i32> {
+        let span = self.last_year - self.first_year;
+        let most = (l.plot_w() / (l.font * 4.2)).floor().max(2.0) as i32;
+        let step = [1, 2, 5, 10, 20, 25, 50].into_iter().find(|s| span / s <= most).unwrap_or(50);
+        let first = (self.first_year + step - 1).div_euclid(step) * step;
+        (0..).map(|i| first + i * step).take_while(|y| *y <= self.last_year).collect()
+    }
+
+    /// The year under a place of the drawing (`x` in its units).
+    pub fn year_at(&self, l: &Layout, x: f64) -> i32 {
+        let span = (self.last_year - self.first_year).max(1) as f64;
+        let year = self.first_year as f64 + (x - l.pad_l) / l.plot_w() * span;
+        (year.round() as i32).clamp(self.first_year, self.last_year)
+    }
+
+    /// The read-out for a year: a row for each series that has the year.
+    pub fn hover(&self, l: &Layout, year: i32) -> Option<Hover> {
+        let (top, _) = self.y_ticks();
+        let rows: Vec<HoverRow> = self
+            .series
+            .iter()
+            .filter_map(|s| {
+                let p = s.points.iter().find(|p| p.year == year)?;
+                Some(HoverRow {
+                    colour: s.colour.clone(),
+                    label: s.label.clone(),
+                    value: p.value.clone(),
+                    detail: p.detail.clone(),
+                    x: self.x_of(l, year as f64),
+                    // a value the scale cannot place is read at the foot of the plot
+                    y: self.y_of(l, top, p.y).unwrap_or(l.pad_t + l.plot_h()),
+                })
+            })
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        let notes = self.year_notes.iter().filter(|(y, _)| *y == year).map(|(_, n)| n.clone()).collect();
+        Some(Hover { year, x: self.x_of(l, year as f64), rows, notes })
+    }
+
+    /// The drawing: the elements inside an `<svg>` whose `viewBox` is
+    /// `0 0 w h`. Grid and axes are recessive; the lines are 2 units wide
+    /// with round ends; each year's segment, from the year before, takes
+    /// that year's style.
+    pub fn svg_body(&self, l: &Layout, t: &T) -> String {
+        use std::fmt::Write;
+        let mut s = String::with_capacity(16 * 1024);
+        let (top, y_ticks) = self.y_ticks();
+        let (x0, x1, y0, y1) = (l.pad_l, l.pad_l + l.plot_w(), l.pad_t, l.pad_t + l.plot_h());
+        let small = l.font - 1.0;
+
+        // the periods: alternate washes, with their years at the top (a
+        // label that would run into the one before it is left out: the
+        // periods are listed under the chart)
+        let mut last_label_end = f64::NEG_INFINITY;
+        for (i, b) in self.bands.iter().enumerate() {
+            let (a, z) = (self.x_of(l, b.from as f64 - 0.5).max(x0), self.x_of(l, b.to as f64 + 0.5).min(x1));
+            if i % 2 == 0 {
+                let _ = write!(s, "<rect x=\"{a:.1}\" y=\"{y0:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"#f3f3f3\"/>", z - a, y1 - y0);
+            }
+            let half = b.label.chars().count() as f64 * small * 0.3;
+            if (a + z) / 2.0 - half < last_label_end + 4.0 {
+                continue;
+            }
+            last_label_end = (a + z) / 2.0 + half;
+            let _ = write!(
+                s,
+                "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{small}\" fill=\"#555555\" text-anchor=\"middle\">{}</text>",
+                (a + z) / 2.0,
+                y0 - 7.0,
+                esc(&b.label)
+            );
+        }
+        // the grid and the labels of the vertical axis
+        for v in &y_ticks {
+            let Some(y) = self.y_of(l, top, *v) else {
+                continue;
+            };
+            let _ = write!(s, "<line x1=\"{x0:.1}\" y1=\"{y:.1}\" x2=\"{x1:.1}\" y2=\"{y:.1}\" stroke=\"#e2e2e2\" stroke-width=\"1\"/>");
+            let _ = write!(
+                s,
+                "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{small}\" fill=\"#555555\" text-anchor=\"end\">{}</text>",
+                x0 - 6.0,
+                y + small * 0.35,
+                esc(&self.tick_label(*v, top, t))
+            );
+        }
+        // the horizontal axis and its years
+        let _ = write!(s, "<line x1=\"{x0:.1}\" y1=\"{y1:.1}\" x2=\"{x1:.1}\" y2=\"{y1:.1}\" stroke=\"#9a9a9a\" stroke-width=\"1\"/>");
+        for year in self.x_ticks(l) {
+            let x = self.x_of(l, year as f64);
+            let _ = write!(s, "<line x1=\"{x:.1}\" y1=\"{y1:.1}\" x2=\"{x:.1}\" y2=\"{:.1}\" stroke=\"#9a9a9a\" stroke-width=\"1\"/>", y1 + 4.0);
+            let _ = write!(s, "<text x=\"{x:.1}\" y=\"{:.1}\" font-size=\"{small}\" fill=\"#555555\" text-anchor=\"middle\">{year}</text>", y1 + 5.0 + small);
+        }
+        // the markers' ticks, inside the plot at its foot
+        for year in &self.ticks {
+            let x = self.x_of(l, *year as f64);
+            let _ = write!(s, "<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{y1:.1}\" stroke=\"#555555\" stroke-width=\"1\"/>", y1 - 7.0);
+        }
+        // the lines: runs of segments of one style; the sum last, on top
+        let mut order: Vec<&Series> = self.series.iter().filter(|s| !s.strong).collect();
+        order.extend(self.series.iter().filter(|s| s.strong));
+        for series in order {
+            let colour = safe_colour(&series.colour);
+            let width = if series.strong { 2.6 } else { 2.0 };
+            let placed: Vec<(usize, f64, f64)> =
+                series.points.iter().enumerate().filter_map(|(i, p)| Some((i, self.x_of(l, p.year as f64), self.y_of(l, top, p.y)?))).collect();
+            let mut joined = vec![false; series.points.len()];
+            let mut path = String::new();
+            let mut path_kind: Option<LineKind> = None;
+            let flush = |s: &mut String, path: &mut String, kind: Option<LineKind>| {
+                if let (false, Some(kind)) = (path.is_empty(), kind) {
+                    let _ = write!(
+                        s,
+                        "<path d=\"{path}\" fill=\"none\" stroke=\"{colour}\" stroke-width=\"{width}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{}/>",
+                        kind.stroke()
+                    );
+                }
+                path.clear();
+            };
+            for pair in placed.windows(2) {
+                let ((i, ax, ay), (j, bx, by)) = (pair[0], pair[1]);
+                // no segment across a row without a value, or across a
+                // value the scale cannot place
+                if j != i + 1 || !series.points[j].joins {
+                    flush(&mut s, &mut path, path_kind);
+                    path_kind = None;
+                    continue;
+                }
+                let kind = series.points[j].kind;
+                if path_kind != Some(kind) {
+                    flush(&mut s, &mut path, path_kind);
+                    path_kind = Some(kind);
+                    let _ = write!(path, "M{ax:.1} {ay:.1}");
+                }
+                let _ = write!(path, "L{bx:.1} {by:.1}");
+                joined[i] = true;
+                joined[j] = true;
+            }
+            flush(&mut s, &mut path, path_kind);
+            // a point with no segment, and every point of a short series: a
+            // small disc with a ring in the surface's colour
+            let all = series.points.len() <= 16;
+            for (i, x, y) in &placed {
+                if all || !joined[*i] {
+                    let _ = write!(s, "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"{}\" fill=\"{colour}\" stroke=\"#ffffff\" stroke-width=\"1.5\"/>", if all { 3.2 } else { 2.6 });
+                }
+            }
+        }
+        s
+    }
+
+    /// The drawing of the read-out: the line of the year and a ring on each
+    /// point (drawn over the chart, in the same units).
+    pub fn svg_hover(&self, l: &Layout, hover: &Hover) -> String {
+        use std::fmt::Write;
+        let mut s = String::new();
+        let _ = write!(
+            s,
+            "<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{:.1}\" stroke=\"#555555\" stroke-width=\"1\"/>",
+            l.pad_t,
+            l.pad_t + l.plot_h(),
+            x = hover.x
+        );
+        for row in &hover.rows {
+            let _ = write!(s, "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"4.5\" fill=\"{}\" stroke=\"#ffffff\" stroke-width=\"2\"/>", row.x, row.y, safe_colour(&row.colour));
+        }
+        s
+    }
+}
+
+/// A line of a legend: a sample of a line, and its words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LegendItem {
+    pub colour: String,
+    pub kind: LineKind,
+    pub label: String,
+}
+
+/// The sample of a line as SVG elements, `width` units long, at (`x`, `y`).
+pub fn sample_svg(colour: &str, kind: LineKind, x: f64, y: f64, width: f64) -> String {
+    format!(
+        "<line x1=\"{x:.1}\" y1=\"{y:.1}\" x2=\"{:.1}\" y2=\"{y:.1}\" stroke=\"{}\" stroke-width=\"2.2\" stroke-linecap=\"round\"{}/>",
+        x + width,
+        safe_colour(colour),
+        kind.stroke()
+    )
+}
+
+/// Break a text into lines of at most `max` characters, at spaces.
+pub fn wrap(text: &str, max: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut len = 0;
+    // at spaces only: a no-break space keeps its two words together
+    for word in text.split(' ').filter(|w| !w.is_empty()) {
+        let n = word.chars().count();
+        if len > 0 && len + 1 + n > max {
+            lines.push(std::mem::take(&mut line));
+            len = 0;
+        }
+        if len > 0 {
+            line.push(' ');
+            len += 1;
+        }
+        line.push_str(word);
+        len += n;
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// What the exported picture carries around the drawing.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Export {
+    pub title: String,
+    /// Under the title: what is counted, the territory, a fixed line.
+    pub lead: Vec<String>,
+    pub legend: Vec<LegendItem>,
+    /// The styles of the lines with the file's words, one to a row.
+    pub styles: Vec<LegendItem>,
+    /// Under the legend: the periods, the file's notes.
+    pub notes: Vec<String>,
+    pub source: String,
+    /// The signature and the version stamp.
+    pub signature: String,
+}
+
+/// The exported picture as one SVG document: the title, the lead, the
+/// drawing, the legend with the names of the territories or classes, the
+/// notes, a source line and the signature. Returns the document and its
+/// width and height in CSS pixels.
+pub fn export_svg(chart: &Chart, e: &Export, t: &T) -> (String, f64, f64) {
+    use std::fmt::Write;
+    let l = Layout::WIDE;
+    let (w, margin) = (l.w + 40.0, 20.0);
+    let per_line = 138;
+    let mut body = String::with_capacity(24 * 1024);
+    let mut y = 34.0;
+    let _ = write!(body, "<text x=\"{margin}\" y=\"{y}\" font-size=\"18\" font-weight=\"650\" fill=\"{INK}\">{}</text>", esc(&e.title));
+    for line in e.lead.iter().flat_map(|p| wrap(p, per_line)) {
+        y += 18.0;
+        let _ = write!(body, "<text x=\"{margin}\" y=\"{y}\" font-size=\"12.5\" fill=\"#333333\">{}</text>", esc(&line));
+    }
+    y += 12.0;
+    let _ = write!(body, "<svg x=\"{margin}\" y=\"{y}\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">{}</svg>", l.w, l.h, l.w, l.h, chart.svg_body(&l, t));
+    y += l.h + 8.0;
+    // the legend: as many to a row as fit
+    let mut x = margin;
+    for item in &e.legend {
+        let width = 34.0 + item.label.chars().count() as f64 * 6.6 + 18.0;
+        if x > margin && x + width > w - margin {
+            x = margin;
+            y += 19.0;
+        }
+        let _ = write!(body, "{}", sample_svg(&item.colour, item.kind, x, y + 8.0, 26.0));
+        let _ = write!(body, "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12.5\" fill=\"{INK}\">{}</text>", x + 33.0, y + 12.0, esc(&item.label));
+        x += width;
+    }
+    y += 24.0;
+    for item in &e.styles {
+        let _ = write!(body, "{}", sample_svg(&item.colour, item.kind, margin, y + 8.0, 26.0));
+        for line in wrap(&item.label, per_line) {
+            let _ = write!(body, "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"11.5\" fill=\"#333333\">{}</text>", margin + 33.0, y + 12.0, esc(&line));
+            y += 16.0;
+        }
+        y += 3.0;
+    }
+    for line in e.notes.iter().flat_map(|p| wrap(p, per_line + 8)) {
+        y += 16.0;
+        let _ = write!(body, "<text x=\"{margin}\" y=\"{y}\" font-size=\"11.5\" fill=\"#444444\">{}</text>", esc(&line));
+    }
+    y += 8.0;
+    for line in wrap(&e.source, per_line + 8) {
+        y += 16.0;
+        let _ = write!(body, "<text x=\"{margin}\" y=\"{y}\" font-size=\"11.5\" fill=\"#444444\">{}</text>", esc(&line));
+    }
+    y += 22.0;
+    let _ = write!(body, "<text x=\"{margin}\" y=\"{y}\" font-size=\"11.5\" fill=\"#555555\" letter-spacing=\"0.2\">{}</text>", esc(&e.signature));
+    let h = (y + 18.0).ceil();
+    let doc = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\" font-family=\"system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif\"><rect width=\"{w}\" height=\"{h}\" fill=\"#ffffff\"/>{body}</svg>"
+    );
+    (doc, w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::EN;
+    use std::path::PathBuf;
+
+    fn data_file(name: &str) -> Vec<u8> {
+        let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "static", "data", name].iter().collect();
+        std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {name}: {e}"))
+    }
+
+    fn values() -> Values {
+        serde_json::from_slice(&data_file("values.json")).unwrap()
+    }
+
+    /// The same numbers read from the file without the app's structures.
+    fn raw() -> serde_json::Value {
+        serde_json::from_slice(&data_file("values.json")).unwrap()
+    }
+
+    #[test]
+    fn the_styles_follow_the_statuses_of_the_file() {
+        let v = values();
+        let mut seen: Vec<(String, LineKind)> = Vec::new();
+        for part in PARTS {
+            let s = v.part_series(part).unwrap();
+            for status in &s.status {
+                let kind = status_kind(status).unwrap_or_else(|| panic!("a status of the file has no style: « {status} » ({part})"));
+                if !seen.iter().any(|(st, _)| st == status) {
+                    seen.push((status.clone(), kind));
+                }
+            }
+        }
+        for (status, kind) in &seen {
+            println!("{kind:?}: « {status} »");
+        }
+        // the rule, word by word: a model or an interpolation is dotted, an estimate dashed, a count solid
+        for (status, kind) in &seen {
+            let expect = if status.contains("model") || status.contains("interpolated") {
+                LineKind::Dotted
+            } else if status.contains("estimate") {
+                LineKind::Dashed
+            } else {
+                LineKind::Solid
+            };
+            assert_eq!(*kind, expect, "{status}");
+        }
+        assert_eq!(seen.len(), 10, "the statuses of the four territories");
+        assert_eq!(status_kind("something else"), None);
+        // each point of the chart carries the style of its year's status in the file
+        let chart = long_record(&v, None, false, None, Lang::En);
+        let raw = raw();
+        let mut compared = 0;
+        for (series, part) in chart.series.iter().zip(PARTS) {
+            let status = raw["by_year"][part]["status"].as_array().unwrap();
+            for (p, st) in series.points.iter().zip(status) {
+                assert_eq!(Some(p.kind), status_kind(st.as_str().unwrap()));
+                assert_eq!(p.detail, st.as_str().unwrap());
+                compared += 1;
+            }
+        }
+        println!("styles: {compared} year-and-territory pairs carry the style of their status in values.json");
+        // the 82 together against the video's own strip (the file's « strip_line »)
+        let strip = &v.by_year.status_wording.strip_line;
+        let differ: Vec<i32> = v
+            .by_year
+            .years
+            .iter()
+            .zip(&v.by_year.all82.status)
+            .zip(strip)
+            .filter(|((_, status), line)| {
+                let of_strip = match line.as_str() {
+                    "solid" => LineKind::Solid,
+                    "long dashes" => LineKind::Dashed,
+                    _ => LineKind::Dotted,
+                };
+                status_kind(status) != Some(of_strip)
+            })
+            .map(|((y, _), _)| *y)
+            .collect();
+        println!("the 82 together: the style by status differs from the video's strip line in {} year(s): {differ:?}", differ.len());
+        assert!(differ.len() <= 1);
+        // the three styles with the file's own words
+        for (kind, words) in styles_in_the_file(&v) {
+            println!("{kind:?}: {}", words.join(" · "));
+            assert!(!words.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_series_equal_values_json_point_for_point() {
+        let v = values();
+        let raw = raw();
+        let ints = |x: &serde_json::Value| -> Vec<Option<f64>> { x.as_array().unwrap().iter().map(|n| n.as_f64()).collect() };
+
+        // (a) the long record, with a municipality as a fifth line
+        let chart = long_record(&v, Some("58227"), true, None, Lang::En);
+        assert_eq!(chart.series.len(), 5);
+        let years: Vec<i64> = raw["by_year"]["years"].as_array().unwrap().iter().map(|y| y.as_i64().unwrap()).collect();
+        let mut n = 0;
+        for (series, part) in chart.series.iter().zip(PARTS) {
+            assert_eq!(series.label, raw["by_year"][part]["territory"].as_str().unwrap());
+            assert_eq!(series.label, raw["territories"][part].as_str().unwrap());
+            let values = ints(&raw["by_year"][part]["values"]);
+            assert_eq!(series.points.len(), 127);
+            for ((p, y), value) in series.points.iter().zip(&years).zip(&values) {
+                assert_eq!((p.year as i64, Some(p.y)), (*y, *value));
+                assert_eq!(p.value, group_digits(value.unwrap() as i64, ","));
+                n += 1;
+            }
+        }
+        let muni = &chart.series[4];
+        assert_eq!(muni.label, "Longueuil");
+        let m_years = raw["by_municipality"]["years"].as_array().unwrap();
+        let m_values = ints(&raw["by_municipality"]["values"]["58227"]);
+        assert_eq!(muni.points.len(), 14);
+        for ((p, y), value) in muni.points.iter().zip(m_years).zip(&m_values) {
+            assert_eq!((p.year as i64, Some(p.y)), (y.as_i64().unwrap(), *value));
+            assert_eq!(p.detail, if p.year <= 2022 { EN.src_muni_open } else { EN.src_muni_released });
+            n += 1;
+        }
+        // a municipality without a row in some years: only the years that have one
+        let cadieux = long_record(&v, Some("71095"), false, None, Lang::En);
+        assert_eq!(cadieux.series[4].points.iter().map(|p| (p.year, p.y)).collect::<Vec<_>>(), vec![(2023, 45.0), (2024, 76.0)]);
+        // one without any row: no fifth line; an unknown code: none either
+        assert_eq!(long_record(&v, Some("66092"), false, None, Lang::En).series.len(), 4);
+        assert_eq!(long_record(&v, Some("99999"), false, None, Lang::En).series.len(), 4);
+        println!("(a) the long record: {n} points equal values.json (4 territories x 127 years, and Longueuil's 14 counts)");
+
+        // (b) the fuel classes, for each part
+        let f_years = raw["fuel"]["years"].as_array().unwrap();
+        let mut n = 0;
+        for part in PARTS {
+            let chart = fuel_shares(&v, part, &EN);
+            assert_eq!(chart.series.len(), 2);
+            for (series, class) in chart.series.iter().zip(["hybrid", "bev"]) {
+                assert_eq!(series.label, raw["fuel"]["classes"][class]["legend"].as_str().unwrap());
+                assert_eq!(series.colour, raw["fuel"]["classes"][class]["colour"].as_str().unwrap());
+                let share = ints(&raw["fuel"]["by_part"][part]["share"][class]);
+                let vehicles = ints(&raw["fuel"]["by_part"][part]["vehicles"][class]);
+                assert_eq!(series.points.len(), 15);
+                for (i, p) in series.points.iter().enumerate() {
+                    assert_eq!(p.year as i64, f_years[i].as_i64().unwrap());
+                    assert_eq!(p.y, share[i].unwrap() * 100.0);
+                    assert_eq!(p.detail, group_digits(vehicles[i].unwrap().round() as i64, ","));
+                    n += 1;
+                }
+            }
+            // the read-out's line of each year is the line of its period in the file
+            for (y, note) in &chart.year_notes {
+                let period = raw["fuel"]["periods"].as_array().unwrap().iter().find(|p| p["from"].as_i64().unwrap() <= *y as i64 && *y as i64 <= p["to"].as_i64().unwrap()).unwrap();
+                assert_eq!(note, period["line_on_the_frame"].as_str().unwrap());
+            }
+            assert_eq!(chart.year_notes.len(), 15);
+            assert_eq!(chart.bands.len(), raw["fuel"]["periods"].as_array().unwrap().len());
+        }
+        println!("(b) the fuel classes: {n} points equal values.json (4 parts x 2 classes x 15 years: share x 100, and the count as a whole number)");
+
+        // (c) vehicles per 1,000 residents: each table on its own
+        let tables = raw["per_1000_residents"]["series"].as_array().unwrap();
+        let mut n = 0;
+        for (i, table) in tables.iter().enumerate() {
+            let chart = rates(&v, i, &EN).unwrap();
+            let columns: Vec<&String> = table["columns"].as_object().unwrap().keys().filter(|k| k.contains("per_1000")).collect();
+            assert_eq!(chart.series.len(), columns.len(), "table {i}");
+            for series in &chart.series {
+                let name = series.label.replace(' ', "_");
+                let column = ints(&table["columns"][&name]);
+                let t_years = table["years"].as_array().unwrap();
+                let expect: Vec<(i64, f64)> = t_years.iter().zip(&column).filter_map(|(y, x)| Some((y.as_i64().unwrap(), (*x)?))).collect();
+                assert_eq!(series.points.iter().map(|p| (p.year as i64, p.y)).collect::<Vec<_>>(), expect, "{name}");
+                n += expect.len();
+            }
+            println!("(c) table {i}: {} · {}: {} column(s)", table["territory"].as_str().unwrap(), table["residents"].as_str().unwrap(), chart.series.len());
+        }
+        assert!(rates(&v, tables.len(), &EN).is_none());
+        // the read-out of a year names what the rate is made of, from the table's other columns
+        let census = rates(&v, 3, &EN).unwrap();
+        let notes: Vec<&str> = census.year_notes.iter().filter(|(y, _)| *y == 2021).map(|(_, n)| n.as_str()).collect();
+        assert_eq!(notes, vec!["population census: 1,762,949", "automobiles light trucks: 750,071"]);
+        assert_eq!(tables[3]["columns"]["population_census"][1].as_i64(), Some(1_762_949));
+        assert_eq!(tables[3]["columns"]["automobiles_light_trucks"][1].as_i64(), Some(750_071));
+        let island = rates(&v, 0, &EN).unwrap();
+        assert_eq!(island.year_notes.iter().find(|(y, _)| *y == 2025).map(|(_, n)| n.as_str()), Some("residents july 1: 2,172,259"));
+        println!("(c) vehicles per 1,000 residents: {n} points equal values.json ({} tables)", tables.len());
+
+        // (d) the model after 2025
+        let chart = model(&v, false, &EN);
+        let d = &raw["model_after_2025"]["dots_in_the_picture"];
+        let mut n = 0;
+        for (series, key) in chart.series.iter().zip(["remaining", "remaining_other", "remaining_hybrid", "remaining_bev"]) {
+            let column = ints(&d[key]);
+            assert_eq!(series.points.len(), 42);
+            for ((p, y), value) in series.points.iter().zip(d["years"].as_array().unwrap()).zip(&column) {
+                assert_eq!((p.year as i64, Some(p.y)), (y.as_i64().unwrap(), *value));
+                n += 1;
+            }
+        }
+        assert_eq!((chart.first_year, chart.last_year), (2025, 2066));
+        println!("(d) the model after 2025: {n} points equal values.json (the total and 3 classes x 42 year ends)");
+    }
+
+    #[test]
+    fn the_drawing() {
+        let v = values();
+        let markers: Markers = serde_json::from_slice(&data_file("markers.json")).unwrap();
+        let l = Layout::WIDE;
+        let chart = long_record(&v, None, false, Some(&markers), Lang::En);
+        let (top, ticks) = chart.y_ticks();
+        assert_eq!(top, 3_000_000.0);
+        assert_eq!(ticks.len(), 7);
+        assert_eq!(chart.tick_label(500_000.0, top, &EN), "500K");
+        assert_eq!(chart.tick_label(2_500_000.0, top, &EN), "2.5M");
+        assert_eq!(chart.x_of(&l, 1899.0), l.pad_l);
+        assert_eq!(chart.x_of(&l, 2025.0), l.w - l.pad_r);
+        assert_eq!(chart.year_at(&l, chart.x_of(&l, 1958.0) + 1.0), 1958);
+        assert_eq!(chart.year_at(&l, 0.0), 1899);
+        assert_eq!(chart.ticks.len(), 36);
+        let h = chart.hover(&l, 1967).unwrap();
+        assert_eq!(h.rows.len(), 4);
+        assert_eq!(h.rows[0].label, "the 82 together");
+        assert_eq!(h.notes.len(), 3);
+        assert!(chart.hover(&l, 2030).is_none());
+        let body = chart.svg_body(&l, &EN);
+        assert!(body.contains("stroke-dasharray=\"7 4\"") && body.contains("stroke-dasharray=\"0.1 4.4\""));
+        // the logarithmic scale: a value of 0 has no place, and the line starts at the first value of 1 or more
+        let log = long_record(&v, None, true, None, Lang::En);
+        let (top, ticks) = log.y_ticks();
+        assert_eq!((top, ticks.len()), (10_000_000.0, 8));
+        assert_eq!(log.y_of(&l, top, 0.0), None);
+        assert_eq!(log.y_of(&l, top, 1.0), Some(l.pad_t + l.plot_h()));
+        // the shares: a percentage axis
+        let fuel = fuel_shares(&v, "all82", &EN);
+        let (top, _) = fuel.y_ticks();
+        assert_eq!(fuel.tick_label(top, top, &EN), "6\u{a0}%");
+        assert_eq!(percent_text(0.05678161, &EN), "5.68\u{a0}%");
+        assert_eq!(percent_text(0.00004968, &EN), "0.005\u{a0}%");
+        let h = fuel.hover(&l, 2025).unwrap();
+        assert_eq!(h.rows.iter().map(|r| (r.value.as_str(), r.detail.as_str())).collect::<Vec<_>>(), vec![("5.68\u{a0}%", "146,309"), ("5.89\u{a0}%", "151,805")]);
+        assert_eq!(h.notes, vec![v.fuel_line(2025).unwrap().to_string()]);
+        // the exported picture holds the title, the names, the source and the signature
+        let e = Export {
+            title: "T & <t>".into(),
+            lead: vec!["lead".into()],
+            legend: chart.series.iter().map(|s| LegendItem { colour: s.colour.clone(), kind: LineKind::Solid, label: s.label.clone() }).collect(),
+            styles: vec![LegendItem { colour: INK.into(), kind: LineKind::Dotted, label: "« a model »".into() }],
+            notes: vec!["note ".repeat(60)],
+            source: "the source".into(),
+            signature: "OpenMobilityData MTL".into(),
+        };
+        let (doc, w, h) = export_svg(&chart, &e, &EN);
+        assert!(doc.starts_with("<svg xmlns") && doc.ends_with("</svg>") && w == 940.0 && h > 500.0);
+        assert!(doc.contains("T &amp; &lt;t&gt;") && doc.contains("the island of Montréal") && doc.contains("the source") && doc.contains("OpenMobilityData MTL"));
+        assert_eq!(wrap("a bb ccc dddd", 6), vec!["a bb", "ccc", "dddd"]);
+        assert_eq!(round_step(2_577_078.0, 5), 1_000_000.0);
+        assert_eq!(column_label("all_vehicles_per_1000"), "all vehicles per 1000");
+    }
+}

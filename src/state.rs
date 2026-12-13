@@ -1,12 +1,14 @@
 //! What the page shows: the signals the components read, the options of the
 //! address (`?seed=`, `?fps=1`, `?test=`) and the view kept in its fragment
 //! (`#y=1958&x=297822,5041878&z=1.77&lang=en&sel=66023`; with the model after
-//! 2025 switched on, `#y=2047&m=1`).
+//! 2025 switched on, `#y=2047&m=1`; on another tab than the map,
+//! `&tab=charts` or `&tab=method`).
 
 use std::sync::Arc;
 
 use leptos::prelude::*;
 
+use crate::components::fallback::PlainMap;
 use crate::data::types::{Highways, Markers, Values};
 use crate::i18n::Lang;
 use crate::map::MapHandle;
@@ -16,6 +18,41 @@ pub const LAST_YEAR: i32 = 2025;
 /// The address is not asked for a year beyond this (the last year of the
 /// model after 2025 comes from the data file; the map keeps to it).
 const MAX_ADDRESS_YEAR: i32 = 2200;
+
+/// The tabs of the page. (A fourth, the density view, is to come: `ALL`
+/// and `code` are the places to add it.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Map,
+    Charts,
+    Method,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 3] = [Tab::Map, Tab::Charts, Tab::Method];
+
+    /// The tab's name in the address (`tab=`); the map has none.
+    pub fn code(self) -> &'static str {
+        match self {
+            Tab::Map => "map",
+            Tab::Charts => "charts",
+            Tab::Method => "method",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Tab> {
+        Tab::ALL.into_iter().find(|t| t.code() == code)
+    }
+
+    pub fn label(self, t: &crate::i18n::T) -> &'static str {
+        match self {
+            Tab::Map => t.tab_map,
+            Tab::Charts => t.tab_charts,
+            Tab::Method => t.tab_method,
+        }
+    }
+}
 
 /// What a tap on the map selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +162,8 @@ pub struct Fragment {
     /// `sel`: the code of the selected municipality, or `hw`: the identifier
     /// of the selected autoroute piece.
     pub selection: Option<Selection>,
+    /// `tab`: the tab shown (the map when the address names none).
+    pub tab: Tab,
 }
 
 impl Fragment {
@@ -141,6 +180,7 @@ impl Fragment {
                 "m" => f.model = value == "1",
                 "sel" if is_identifier(value) => f.selection = Some(Selection::Municipality(value.to_string())),
                 "hw" if is_identifier(value) => f.selection = Some(Selection::Highway(value.to_string())),
+                "tab" => f.tab = Tab::from_code(value).unwrap_or_default(),
                 _ => {}
             }
         }
@@ -177,6 +217,9 @@ impl Fragment {
             Some(Selection::Municipality(code)) => parts.push(format!("sel={code}")),
             Some(Selection::Highway(id)) => parts.push(format!("hw={id}")),
             None => {}
+        }
+        if self.tab != Tab::Map {
+            parts.push(format!("tab={}", self.tab.code()));
         }
         format!("#{}", parts.join("&"))
     }
@@ -218,6 +261,17 @@ pub struct AppState {
     pub selection: RwSignal<Option<Selection>>,
     /// The model after 2025.
     pub model: RwSignal<ModelStatus>,
+    /// The tab shown.
+    pub tab: RwSignal<Tab>,
+    /// The section of the method view to bring into view (its identifier),
+    /// with a number that changes at each request.
+    pub method_section: RwSignal<Option<(&'static str, u32)>>,
+    /// The plain map of the municipalities, made from the coarse outlines
+    /// only when the browser gives no WebGL 2 context.
+    pub plain_map: RwSignal<Option<Arc<PlainMap>>>,
+    /// The window is narrow (a phone held upright): the charts are drawn
+    /// for it.
+    pub narrow: RwSignal<bool>,
     pub params: StoredValue<Params>,
     /// The map itself (the camera, the time, the graphics card's buffers).
     pub map: StoredValue<MapHandle, LocalStorage>,
@@ -267,5 +321,12 @@ mod tests {
         // a year after the record's last without the model: the last year
         assert_eq!(Fragment::parse("#y=2047").year, Some(LAST_YEAR));
         assert_eq!(Fragment::parse("#sel=<script>&hw=").selection, None);
+        // the tab: the map has no word in the address
+        let f = Fragment::parse("#y=2016&lang=en&sel=66092&tab=charts");
+        assert_eq!(f.tab, Tab::Charts);
+        assert_eq!(f.format(), "#y=2016&lang=en&sel=66092&tab=charts");
+        assert_eq!(Fragment::parse("#tab=method").tab, Tab::Method);
+        assert_eq!(Fragment::parse("#tab=map").format(), "#");
+        assert_eq!(Fragment::parse("#tab=density").tab, Tab::Map);
     }
 }

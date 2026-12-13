@@ -9,10 +9,16 @@
 //! default (`data/model.rs`, `map/dots.rs`); and the means to measure the
 //! frame rate.
 //!
-//! Places kept for later phases, not built here: the charts, the method
-//! view, road names, the French interface (`i18n.rs`, the table `FR`), a
-//! fallback without WebGL (the message of `LoadingIndicator`).
+//! Three tabs (`components/tabs.rs`): the map; the charts (`charts.rs`,
+//! `components/charts.rs`); the method view (`components/method.rs`). The
+//! map draws only while its tab is shown. Without WebGL 2 the Map tab shows
+//! the plain map of the municipalities (`components/fallback.rs`).
+//!
+//! Places kept for later phases, not built here: the density view (a fourth
+//! tab), road and place names, the French interface (`i18n.rs`, the table
+//! `FR`).
 
+pub mod charts;
 pub mod components;
 pub mod data;
 pub mod i18n;
@@ -27,11 +33,15 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
+use components::charts::ChartsView;
 use components::controls::Controls;
+use components::fallback::FallbackMap;
 use components::header::Header;
 use components::legend::{Legend, NorthArrow};
 use components::markers::MarkersPanel;
+use components::method::MethodView;
 use components::panel::SelectionPanel;
+use components::tabs::{set_tab, PageBar, TabBar};
 use data::grid;
 use data::loader::{self, breathe, fetch_bytes, fetch_json, now_ms};
 use data::types::{Highways, Markers, Outlines, Values};
@@ -40,7 +50,14 @@ use map::basemap::LevelBuilder;
 use map::dots::DotBuffer;
 use map::select::Shapes;
 use map::{LoadTimes, MapCanvas, MapHandle, MapSignals};
-use state::{AppState, DotsStatus, Fragment, ModelStatus, Params, ScaleBar};
+use state::{AppState, DotsStatus, Fragment, ModelStatus, Params, ScaleBar, Selection, Tab};
+
+/// A window narrower than this is a narrow window (a phone held upright).
+const NARROW_BELOW_PX: f64 = 700.0;
+
+fn window_is_narrow() -> bool {
+    web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|v| v.as_f64()).is_some_and(|w| w < NARROW_BELOW_PX)
+}
 
 #[wasm_bindgen(start)]
 pub fn main() {
@@ -181,6 +198,24 @@ fn load_map(state: AppState) {
     });
 }
 
+/// Without WebGL 2: fetch what the plain map and the texts need (the coarse
+/// outlines; the autoroutes' table, for the method view). The dots are not
+/// fetched.
+fn load_fallback(state: AppState) {
+    spawn_local(async move {
+        match fetch_json::<Outlines>(loader::OUTLINES).await {
+            Ok(outlines) => state.plain_map.set(Some(Arc::new(components::fallback::PlainMap::new(&outlines)))),
+            Err(e) => log_error("outlines", &e),
+        }
+    });
+    spawn_local(async move {
+        match fetch_json::<Highways>(loader::HIGHWAYS).await {
+            Ok(highways) => state.highways.set(Some(Arc::new(highways))),
+            Err(e) => log_error("autoroutes", &e),
+        }
+    });
+}
+
 /// The measuring overlay (`?fps=1`, `?test=`).
 #[component]
 fn PerfOverlay() -> impl IntoView {
@@ -203,7 +238,8 @@ fn LoadingIndicator() -> impl IntoView {
     let text = move || {
         let t = state.lang.get().t();
         if !state.webgl.get() {
-            return Some(t.no_webgl);
+            // the plain map carries its own note
+            return None;
         }
         match (state.dots.get(), state.model.get()) {
             (DotsStatus::Loading, _) => Some(t.loading_dots),
@@ -238,6 +274,7 @@ pub fn App() -> impl IntoView {
         selection: RwSignal::new(fragment.selection.clone()),
         model: RwSignal::new(if model_wanted { ModelStatus::Loading } else { ModelStatus::Off }),
         markers_shown: RwSignal::new(0),
+        tab: RwSignal::new(fragment.tab),
     };
     let show_perf = params.fps || params.test.is_some();
     let seed = params.seed.unwrap_or_else(fresh_seed);
@@ -257,6 +294,10 @@ pub fn App() -> impl IntoView {
         markers_open: RwSignal::new(false),
         selection: signals.selection,
         model: signals.model,
+        tab: signals.tab,
+        method_section: RwSignal::new(None),
+        plain_map: RwSignal::new(None),
+        narrow: RwSignal::new(window_is_narrow()),
         params: StoredValue::new(params),
         map: StoredValue::new_local(map),
     };
@@ -273,9 +314,27 @@ pub fn App() -> impl IntoView {
         }
     });
 
+    // a selection in the address that names no municipality and no
+    // autoroute piece is dropped (and the address written again); without
+    // WebGL 2 no piece is drawn, and none is selected
+    Effect::new(move |_| {
+        let known = match state.selection.get() {
+            Some(Selection::Municipality(code)) => state.values.get().is_none_or(|v| v.municipality(&code).is_some()),
+            Some(Selection::Highway(id)) => state.webgl.get() && state.highways.get().is_none_or(|h| h.pieces.iter().any(|p| p.piece_id == id)),
+            None => true,
+        };
+        if !known {
+            state.map.with_value(|map| map.select(None));
+        }
+    });
+
     // the arrows step the year; the space bar plays and pauses; Escape closes the panel
     let keys = window_event_listener(leptos::ev::keydown, move |ev| {
         if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+            return;
+        }
+        // the keys of the map act only while the map is shown
+        if state.tab.get_untracked() != Tab::Map {
             return;
         }
         let tag = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).map(|e| e.tag_name().to_uppercase()).unwrap_or_default();
@@ -310,10 +369,19 @@ pub fn App() -> impl IntoView {
             state.lang.set(l);
         }
         state.map.with_value(|map| map.apply_fragment(&fragment));
+        set_tab(state, fragment.tab);
+    });
+    // the charts are drawn for the width of the window
+    let resize = window_event_listener(leptos::ev::resize, move |_| {
+        let narrow = window_is_narrow();
+        if state.narrow.get_untracked() != narrow {
+            state.narrow.set(narrow);
+        }
     });
     on_cleanup(move || {
         keys.remove();
         hash.remove();
+        resize.remove();
     });
 
     // the data are fetched once the canvas has had the chance to give a context
@@ -324,26 +392,50 @@ pub fn App() -> impl IntoView {
             load_map(state);
             state.map.with_value(|map| map.set_reload(Rc::new(move || load_map(state))));
         } else {
-            // no WebGL 2: the header and the controls still show the values
+            // no WebGL 2: the plain map of the municipalities, with a note;
+            // the header, the slider, the charts and the method view work
             state.webgl.set(false);
+            load_fallback(state);
         }
     });
 
+    let on_map = move || state.tab.get() == Tab::Map;
     view! {
-        <main class="app">
-            <MapCanvas />
-            <Header />
-            <NorthArrow />
-            <MarkersPanel />
-            <SelectionPanel />
-            <div class="bottom">
-                <Legend />
-                <Controls />
+        <main class="app" class:no-webgl=move || !state.webgl.get() data-tab=move || state.tab.get().code()>
+            // the map and its panels stay in the page under the other tabs
+            // (the graphics card keeps the dots); they are hidden, and the
+            // map draws no frame meanwhile
+            <div class="map-view" class:away=move || !on_map() aria-hidden=move || if on_map() { "false" } else { "true" }>
+                <MapCanvas />
+                <Show when=move || !state.webgl.get()>
+                    <FallbackMap />
+                </Show>
+                <Header />
+                <NorthArrow />
+                <MarkersPanel />
+                <SelectionPanel />
+                <div class="bottom">
+                    <Legend />
+                    <Controls />
+                </div>
+                <LoadingIndicator />
+                <Show when=move || show_perf>
+                    <PerfOverlay />
+                </Show>
             </div>
-            <LoadingIndicator />
-            <Show when=move || show_perf>
-                <PerfOverlay />
+            <Show when=move || !on_map()>
+                <div class="page" id="gmv-page">
+                    <PageBar />
+                    <div class="page-body">
+                        {move || match state.tab.get() {
+                            Tab::Charts => view! { <ChartsView /> }.into_any(),
+                            Tab::Method => view! { <MethodView /> }.into_any(),
+                            Tab::Map => ().into_any(),
+                        }}
+                    </div>
+                </div>
             </Show>
+            <TabBar />
         </main>
     }
 }

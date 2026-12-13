@@ -134,6 +134,151 @@ pub struct T {
     pub model_count_label: &'static str,
     pub loading_model: &'static str,
     pub model_failed: &'static str,
+
+    // The tabs
+    pub tab_map: &'static str,
+    pub tab_charts: &'static str,
+    pub tab_method: &'static str,
+    /// The name of the row of tabs, for screen readers.
+    pub tabs_label: &'static str,
+
+    // The panel of a selection: its short lines (PROPOSED texts)
+    /// The source of a municipal count to the last year of the open data.
+    pub src_muni_open: &'static str,
+    /// The source of a municipal count of the later years.
+    pub src_muni_released: &'static str,
+    /// Before the link to the Method tab, for the value of a part.
+    pub src_part_lead: &'static str,
+    /// Before the link to the Method tab, for the fuel classes.
+    pub src_fuel_lead: &'static str,
+    /// The heading of the fuel classes of a unit.
+    pub fuel_heading: &'static str,
+
+    // The charts (their words about the data are PROPOSED texts)
+    pub chart_a_title: &'static str,
+    pub chart_b_title: &'static str,
+    pub chart_c_title: &'static str,
+    pub chart_d_title: &'static str,
+    /// After what is counted: « … at the end of the year ».
+    pub at_year_end: &'static str,
+    pub scale: &'static str,
+    pub scale_linear: &'static str,
+    pub scale_log: &'static str,
+    /// Beside the dotted style of the long record.
+    pub model_not_forecast: &'static str,
+    /// How the styles are laid along a line.
+    pub segment_rule: &'static str,
+    pub log_zero_note: &'static str,
+    /// What the fuel chart draws, before the name of the part.
+    pub share_of_all: &'static str,
+    /// What the read-out of the fuel chart gives.
+    pub fuel_counts_note: &'static str,
+    /// The name of the choice of a part, of a table (screen readers).
+    pub part_label: &'static str,
+    pub table_label: &'static str,
+    /// The source line of the long record, before the link's word.
+    pub src_counts: &'static str,
+    /// Before the path of a public table.
+    pub src_table_lead: &'static str,
+    /// The source line of the model after 2025, before the link's word.
+    pub src_model_lead: &'static str,
+    /// Around the number of vehicles left out of the model: « … at the end of 2025, 14,568, … ».
+    pub left_out_a: &'static str,
+    pub left_out_b: &'static str,
+    pub export_png: &'static str,
+    /// In the read-out before a year is pointed at.
+    pub chart_hint: &'static str,
+    /// After a number of thousands or of millions on an axis.
+    pub thousand_suffix: &'static str,
+    pub million_suffix: &'static str,
+    pub version: &'static str,
+    /// The map without WebGL 2: under the note.
+    pub fallback_note: &'static str,
+
+    /// The method view (PROPOSED texts).
+    pub m: M,
+}
+
+/// The texts of the method view. Each is built from sentences of the public
+/// method pages of the three videos and of `prep/FORMAT.md` and
+/// `prep/FORMAT_GRID.md`, abridged; the numbers that go with them are read
+/// from the data files when the view is shown.
+#[derive(Clone, Copy)]
+pub struct M {
+    pub intro: &'static str,
+    /// Before the links that end a section.
+    pub pages_lead: &'static str,
+    /// The titles of the three method pages (the titles of the videos).
+    pub page_region: &'static str,
+    pub page_islands: &'static str,
+    pub page_island: &'static str,
+
+    pub map_h: &'static str,
+    pub map: [&'static str; 4],
+
+    pub status_h: &'static str,
+    pub status: [&'static str; 4],
+    /// The table of the years by status.
+    pub status_table: &'static str,
+    pub col_territory: &'static str,
+    pub col_status: &'static str,
+    pub col_years: &'static str,
+    pub col_drawn: &'static str,
+    pub drawn_solid: &'static str,
+    pub drawn_dashed: &'static str,
+    pub drawn_dotted: &'static str,
+
+    pub dots_h: &'static str,
+    pub dots: [&'static str; 5],
+    /// The sentence on the dots that are not on land, exactly as ruled.
+    pub dots_not_on_land: &'static str,
+
+    pub fuel_h: &'static str,
+    pub fuel: [&'static str; 5],
+    pub col_period: &'static str,
+    pub col_gives: &'static str,
+    pub col_line: &'static str,
+
+    pub model_h: &'static str,
+    pub model: [&'static str; 5],
+    /// Around the two numbers of the file: « … at the end of 2025, 14,568, are left out of the model entirely: the number shown becomes 2,562,510. »
+    pub model_left_out_c: &'static str,
+
+    pub roads_h: &'static str,
+    pub roads: [&'static str; 3],
+    /// Before the list of the statuses of the pieces, after their number.
+    pub roads_pieces: &'static str,
+    /// After the number of pieces of realigned structures.
+    pub roads_realigned: &'static str,
+    pub roads_lines: &'static str,
+
+    pub markers_h: &'static str,
+    pub markers: &'static str,
+
+    pub sources_h: &'static str,
+    pub col_source: &'static str,
+    pub col_terms: &'static str,
+    /// (the source, its licence or terms)
+    pub sources: [(&'static str, &'static str); 7],
+    pub tables_h: &'static str,
+    /// After the file's own sentence on its paths.
+    pub tables_own: &'static str,
+    pub col_figures: &'static str,
+    pub col_table: &'static str,
+    /// The names of the figures in the table of paths.
+    pub fig_values: &'static str,
+    pub fig_municipal: &'static str,
+    pub fig_fuel_municipal: &'static str,
+    pub fig_fuel_part: &'static str,
+    pub fig_model: &'static str,
+    pub fig_rates: &'static str,
+    pub fig_roads: &'static str,
+    pub fig_markers: &'static str,
+
+    pub limits_h: &'static str,
+    pub limits: [&'static str; 12],
+
+    pub sign_h: &'static str,
 }
 
 pub const EN: T = T {
@@ -174,6 +319,162 @@ pub const EN: T = T {
     model_count_label: "dots in the model’s picture",
     loading_model: "Loading the model…",
     model_failed: "The model could not be loaded.",
+    tab_map: "Map",
+    tab_charts: "Charts",
+    tab_method: "Method",
+    tabs_label: "Views",
+    src_muni_open: "SAAQ, vehicles in circulation: open data",
+    src_muni_released: "SAAQ, files released under the Act (03.06.34729)",
+    src_part_lead: "sources: see",
+    src_fuel_lead: "SAAQ, fuel field of the vehicle files; see",
+    fuel_heading: "vehicles by fuel class",
+    chart_a_title: "The long record",
+    chart_b_title: "Fuel classes",
+    chart_c_title: "Vehicles per 1,000 residents",
+    chart_d_title: "After 2025: the model",
+    at_year_end: "at the end of the year",
+    scale: "Scale",
+    scale_linear: "linear",
+    scale_log: "logarithmic",
+    model_not_forecast: "an interpolated value is a model, not a count and never a forecast",
+    segment_rule: "each year’s segment, from the year before, is drawn in that year’s style",
+    log_zero_note: "on the logarithmic scale a value of 0 is not drawn",
+    share_of_all: "share of all vehicles",
+    fuel_counts_note: "read-out: the share, and the number of vehicles (an expected count, shown as a whole number)",
+    part_label: "Part",
+    table_label: "Table",
+    src_counts: "Sources: Québec, Annuaire statistique; Dominion Bureau of Statistics; Régie de l’assurance automobile du Québec; Société de l’assurance automobile du Québec (open data 2011–2022, CC BY 4.0; tables released under the Act for 2023–2025, file 03.06.35334); see",
+    src_table_lead: "Public table:",
+    src_model_lead: "A model whose departure rates come only from the SAAQ’s vehicle-by-vehicle files of 2011 to 2024; see",
+    left_out_a: "the vehicles already aged 40 or more at the end of",
+    left_out_b: "are left out of the model",
+    export_png: "Save as PNG",
+    chart_hint: "point at the chart to read a year",
+    thousand_suffix: "K",
+    million_suffix: "M",
+    version: "version",
+    fallback_note: "The municipalities are shown without the dots and the autoroutes.",
+    m: EN_M,
+};
+
+pub const EN_M: M = M {
+    intro: "What this application shows and how it was made, in short. The method pages of the three videos give the detail.",
+    pages_lead: "Method pages:",
+    page_region: "Cars in Greater Montréal, 1899–2025",
+    page_islands: "Cars in Montréal and Laval, 1899–2025",
+    page_island: "Cars in Montréal, 1899–2025",
+
+    map_h: "What the map shows",
+    map: [
+        "One dot for every motor vehicle registered in the 82 municipalities of the Communauté métropolitaine de Montréal, year by year from 1899 to 2025.",
+        "The figures are counts of registered motor vehicles of every kind (automobiles, trucks, motorcycles and others), at the end of the year.",
+        "« The 82 » means the 82 municipalities of the Communauté métropolitaine de Montréal: the island of Montréal (16 municipalities), Laval and the 65 others, called « the ring ». The three are never added without being named.",
+        "A tap on a municipality shows its own count where the public table has one, and otherwise the value of its part with the status of the year. A tap on an autoroute shows the piece and the year from which it is drawn.",
+    ],
+
+    status_h: "The status of each value",
+    status: [
+        "In the years to 2025 the number shown is a published count where one was found, and elsewhere an estimate from counts of larger areas or an interpolation between counts.",
+        "An interpolated value is a model, not a count and never a forecast.",
+        "The ring: the municipalities themselves are counted only in 2011–2024. Every earlier figure for the ring comes from a larger printed unit cut down by a share, or is interpolated, or is scaled from the island’s figure.",
+        "1943–1946: the federal reports print one row for the two islands; the split used for the dots is a model.",
+    ],
+    status_table: "The years by status, as the data file gives them",
+    col_territory: "Territory",
+    col_status: "Status",
+    col_years: "Years",
+    col_drawn: "On the chart",
+    drawn_solid: "solid line",
+    drawn_dashed: "dashed line",
+    drawn_dotted: "dotted line",
+
+    dots_h: "Where the dots are",
+    dots: [
+        "Each dot stands for one registered vehicle. Its position is illustrative: the position of a dot is an illustration, not an observation.",
+        "A registration gives a vehicle’s place as its owner’s address (for a business, a head office or a branch), not where the vehicle is kept, driven or parked, and the open data give no address at all.",
+        "The dots are placed by a model: each residence weighted by its dwellings × the modelled automobiles per household of its census dissemination area; a unit used from its year of construction on.",
+        "This application holds the dots as counts by 50 m cell. Its files hold no coordinate of a dot or of a building: only cell indices, mask bits, years, classes and counts.",
+        "Each dot is drawn at a random place inside its cell, inside the sub-cells its mask allows; the picture differs dot by dot from one visit to the next, not in the count of dots in any cell.",
+    ],
+    dots_not_on_land: "With the positions drawn in a test, 313 of the 2,577,078 dots of the end of 2025 fell on water or outside the 82; 185 of them at one place in Oka, where the model puts 231 vehicles on a strip of land about 4 m wide.",
+
+    fuel_h: "The fuel classes",
+    fuel: [
+        "From the end of 2011, each dot’s colour shows its vehicle’s fuel (three classes). Plug-in hybrids are with the hybrids; hydrogen vehicles are in the third class.",
+        "Fuel is recorded vehicle by vehicle only from 2017. No vehicle-by-vehicle file before 2011 was found in the sources read.",
+        "Only the counts are fixed by the data: in each municipality, at each year end, the number of dots of each class. Which dot carries which class is drawn at random; a cluster of one colour in a close view means nothing.",
+        "The figures shown come from the public table of vehicles; the dots take each municipality’s shares, so their class counts differ from the table by up to 410 in a year.",
+        "What gives each municipality’s counts by class, period by period:",
+    ],
+    col_period: "Years",
+    col_gives: "What gives the counts by class",
+    col_line: "Status line",
+
+    model_h: "After 2025",
+    model: [
+        "This is not a forecast of how many vehicles there will be. Every vehicle registered after 2025 is left out: the model shows how long the vehicles already registered at the end of 2025 would stay, nothing else.",
+        "A vehicle leaves the picture when the model retires it or when it reaches 40 years of age, whichever comes first. The age of 40 is a rule for the picture, chosen after the first results were seen.",
+        "The departure rates come only from the SAAQ’s vehicle-by-vehicle files of 2011 to 2024.",
+        "The method failed the test fixed before its use: fitted on 2011→2019 it retired vehicles too fast after 2019.",
+        "The vehicles already aged 40 or more at the end of",
+    ],
+    model_left_out_c: "are left out of the model entirely: the number shown becomes",
+
+    roads_h: "The autoroutes",
+    roads: [
+        "The motorway lines inside the 82 municipalities, each piece drawn from the year it opened.",
+        "The year of each piece: the ministry’s Répertoire des autoroutes du Québec; a press report of the day read on the page overrides it, an announcement does not.",
+        "A piece of a structure that was realigned is drawn on today’s alignment, from the year the crossing first opened.",
+    ],
+    roads_pieces: "pieces, by the status of their year:",
+    roads_realigned: "pieces are of a realigned structure.",
+    roads_lines: "Lines: © OpenStreetMap contributors (ODbL).",
+
+    markers_h: "The markers",
+    markers: "Historical events and openings of autoroutes are shown « for orientation only »; none is offered as a cause of anything in the curve.",
+
+    sources_h: "Sources and licences",
+    col_source: "Source",
+    col_terms: "Licence or terms",
+    sources: [
+        ("Société de l’assurance automobile du Québec (SAAQ), vehicles in circulation: open data, 2011–2022", "CC BY 4.0"),
+        ("SAAQ, vehicle files of 2023–2024", "released under the Act, file 03.06.34729"),
+        ("SAAQ, published tables of 2023–2025", "released under the Act, file 03.06.35334"),
+        ("Historical yearbooks and federal reports: Québec, Annuaire statistique; Dominion Bureau of Statistics; Régie de l’assurance automobile du Québec", "cited on the method pages"),
+        ("Québec’s and Montréal’s property assessment rolls, for the model of the dots", "CC BY 4.0"),
+        ("OpenStreetMap: water and autoroute lines", "ODbL; map data © OpenStreetMap contributors"),
+        ("Municipal outlines", "Adapted from Statistics Canada, 2021 Census – Boundary files (census subdivisions), 2021. This does not constitute an endorsement by Statistics Canada of this product."),
+    ],
+    tables_h: "The public tables behind the figures",
+    tables_own: "The tables of the autoroutes and of the markers are inside this application’s repository.",
+    col_figures: "Figures",
+    col_table: "Table and columns",
+    fig_values: "the values by year",
+    fig_municipal: "the counts by municipality",
+    fig_fuel_municipal: "the fuel classes by municipality",
+    fig_fuel_part: "the fuel classes by part",
+    fig_model: "the model after 2025",
+    fig_rates: "vehicles per 1,000 residents",
+    fig_roads: "the autoroutes",
+    fig_markers: "the markers",
+
+    limits_h: "Limits",
+    limits: [
+        "Outside the island of Montréal and Laval the municipalities themselves are counted only in 2011–2024; before 2011 the ring’s part is an estimate from counts of a larger area or interpolated or scaled from the island, and its 2025 figure is an estimate.",
+        "1960–1979 and 1989–1997 are interpolated: the values carry no information on the shape of the growth in those years.",
+        "One census year (2021) and one year of counts (2024) are carried back over 125 years.",
+        "On the island the dots are shared among the 16 municipalities by postal area and dwellings, not by municipality, so a municipality’s dots can differ from its count.",
+        "The household model predicts registered automobiles, not vehicles in use. The close views show a density of dots, never a count of parked cars.",
+        "The files give no geography of fuel within a municipality: which dot carries a class is random.",
+        "2011–2016 are inferred, up to six years before the inference’s reference years (tested to three).",
+        "2023–2025: the municipal split is inferred and adjusted to the published regional counts.",
+        "After 2025: a model, not a forecast. It leaves out every vehicle registered after 2025; it says nothing of the size of the future fleet.",
+        "The method of the model failed the test fixed before its use; if departures stay as slow as in 2019–2023, the dots leave earlier than the vehicles would.",
+        "The vehicles of the end of 2025 are built from the 2024 file (aged one year, plus an assumed intake), not read from a file of 2025.",
+        "The age of 40 is a rule for the picture; it is not a finding about the register, where such vehicles stay.",
+    ],
+
+    sign_h: "Signature and version",
 };
 
 /// French: not written yet. Every field falls back to English, except the
