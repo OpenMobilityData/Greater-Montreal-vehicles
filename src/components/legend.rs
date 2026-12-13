@@ -1,5 +1,7 @@
 //! The legend: the colours of the dots, the two fixed lines, the scale bar,
-//! the signature; and the north arrow.
+//! the signature; and the north arrow. The legend of the density view: its
+//! levels, in vehicles per km², and the two lines that are always shown with
+//! it. The line of credits of the roads and of the names, over the map.
 //!
 //! The names of the fuel classes, their colours and the line on the fuel of
 //! each period come from `values.json`. They are shown from the first year
@@ -8,8 +10,10 @@
 
 use leptos::prelude::*;
 
-use crate::i18n::SIGNATURE;
+use crate::data::density::level_value;
+use crate::i18n::{group_digits, SIGNATURE};
 use crate::map::camera::MAP_TURN_DEG;
+use crate::map::density::top_colour_css;
 use crate::state::AppState;
 
 #[component]
@@ -79,6 +83,72 @@ pub fn Legend() -> impl IntoView {
             </div>
             <p class="signature">{SIGNATURE}</p>
         </aside>
+    }
+}
+
+/// The legend of the density view: the levels the surface reaches at the end
+/// of the record's last year (the same list at every year: a level keeps its
+/// colour), the unit, and the two lines shown with the view always. In the
+/// years of the model after 2025 it says that the model is on the Map only.
+/// No number of a place is ever shown here: the levels are those of the scale.
+#[component]
+pub fn DensityLegend() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let t = move || state.lang.get().t();
+    let levels_html = move || {
+        let thousands = t().thousands;
+        (0..state.density_levels.get())
+            .map(|k| format!("<li><span class=\"swatch square\" style=\"background-color:{}\"></span>{}</li>", top_colour_css(k), group_digits(level_value(k) as i64, thousands)))
+            .collect::<String>()
+    };
+    let bar_label = move || {
+        let m = state.scale_bar.get().metres;
+        if m >= 1000.0 {
+            format!("{} {}", m / 1000.0, t().unit_km)
+        } else {
+            format!("{} {}", m, t().unit_m)
+        }
+    };
+    view! {
+        <aside id="gmv-legend" class="panel legend density-legend" aria-label=move || t().legend>
+            <p class="legend-fixed">{move || t().density_unit}</p>
+            <ul class="legend-levels" inner_html=levels_html></ul>
+            <p class="legend-note">{move || t().density_steps}</p>
+            <p class="density-lines">
+                <span>{move || t().density_line_1}</span>
+                <span>{move || t().density_line_2}</span>
+            </p>
+            <Show when=move || state.model.get().switched_on()>
+                <p class="density-model" role="status">{move || t().density_model_note}</p>
+            </Show>
+            <div class="scale-row">
+                <span class="scale-bar" style:width=move || format!("{}px", state.scale_bar.get().px)></span>
+                <span class="scale-label">{bar_label}</span>
+            </div>
+            <p class="signature">{SIGNATURE}</p>
+        </aside>
+    }
+}
+
+/// The credits of the roads, of their names and of the borough names, as
+/// `roads.json` gives them: shown over the map wherever they are drawn.
+#[component]
+pub fn Credits() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let text = move || {
+        let shown = state.roads_shown.get();
+        let (roads, boroughs) = state.credit.get()?;
+        match (shown & 1 != 0, shown & 2 != 0) {
+            (true, true) => Some(format!("{roads} · {boroughs}")),
+            (true, false) => Some(roads),
+            (false, true) => Some(boroughs),
+            (false, false) => None,
+        }
+    };
+    view! {
+        <Show when=move || text().is_some()>
+            <p id="gmv-credit" class="credit" aria-label=move || state.lang.get().t().credits_label>{move || text().unwrap_or_default()}</p>
+        </Show>
     }
 }
 

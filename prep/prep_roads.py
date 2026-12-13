@@ -10,7 +10,10 @@ a name is kept only if it is trunk or primary; a road shorter than the tolerance
 to whole metres and delta-encoded (prep/FORMAT.md). Names are OpenStreetMap's « name » tag, copied unchanged.
 
 Places: a label point for each of the 82 municipalities (name, code and part as in outlines.json) and for each of
-the 19 boroughs of the City of Montréal (name as the City's file gives it; kept by the file's own TYPE field). A
+the 19 boroughs of the City of Montréal (kept by the City file's own TYPE field). A borough has two spellings in the
+file written here: « name_source », the City file's field NOM unchanged, and « name », the same except for six
+compound names, which the City's file joins with a plain hyphen and which are given here in the usual spelling, with
+an en dash between the parts (the table COMPOUND_BOROUGHS). A
 label point is the centre of the largest circle that fits inside the largest land part of the polygon (the polygon
 less the water of outlines.json), in whole metres.
 
@@ -43,6 +46,16 @@ MONTREAL = "66023"                                              # the municipali
 BOROUGH_TYPE = "Arrondissement"                                 # the value of the City file's TYPE field for a borough
 CREDIT_ROADS = "map data © OpenStreetMap contributors (ODbL)"
 CREDIT_BOROUGHS = "Ville de Montréal, Limites administratives de l'agglomération de Montréal (CC BY 4.0)"
+# The six boroughs with a compound name: the City's file joins the parts with a plain hyphen (the key, the file's own
+# spelling); the usual spelling has an en dash between the parts (the value). Every other borough keeps the file's name.
+COMPOUND_BOROUGHS = {
+    "Côte-des-Neiges-Notre-Dame-de-Grâce": "Côte-des-Neiges–Notre-Dame-de-Grâce",
+    "Rosemont-La Petite-Patrie": "Rosemont–La Petite-Patrie",
+    "Villeray-Saint-Michel-Parc-Extension": "Villeray–Saint-Michel–Parc-Extension",
+    "Mercier-Hochelaga-Maisonneuve": "Mercier–Hochelaga-Maisonneuve",
+    "Rivière-des-Prairies-Pointe-aux-Trembles": "Rivière-des-Prairies–Pointe-aux-Trembles",
+    "L'Île-Bizard-Sainte-Geneviève": "L'Île-Bizard–Sainte-Geneviève",
+}
 
 
 # ---------------------------------------------------------------- decoding the app's own files
@@ -284,7 +297,15 @@ def build(a):
         pt, radius, k = place_point(inside_mtl, waters, [mtl, geom])
         if k:
             second.append(name)
-        boroughs.append({"name": name, "point": pt, "_r": radius, "_share": inside_mtl.area / geom.area})
+        # two spellings: the usual one (an en dash between the parts of a compound name) and the City file's own
+        usual = COMPOUND_BOROUGHS.get(name, name)
+        assert usual.replace("–", "-") == name, f"« {usual} » is not « {name} » with en dashes"
+        boroughs.append({"name": usual, "name_source": name, "point": pt, "_r": radius, "_share": inside_mtl.area / geom.area})
+    missing = sorted(set(COMPOUND_BOROUGHS) - {b["name_source"] for b in boroughs})
+    assert not missing, f"compound names of the table that are not in the City's file: {missing}"
+    assert not [b["name_source"] for b in boroughs if "–" in b["name_source"]], "the City's file has an en dash in a name"
+    print("boroughs: " + str(sum(b["name"] != b["name_source"] for b in boroughs)) + " compound names written with an en dash: "
+          + "; ".join(f"« {b['name_source']} » -> « {b['name']} »" for b in boroughs if b["name"] != b["name_source"]))
     print("label points: 82 municipalities, inscribed-circle radius from "
           + ", ".join(f"{m['_r']:.0f} m ({m['name']})" for m in sorted(municipalities, key=lambda m: m["_r"])[:3]) + " to "
           + ", ".join(f"{m['_r']:.0f} m ({m['name']})" for m in sorted(municipalities, key=lambda m: -m["_r"])[:1])
@@ -333,7 +354,9 @@ def build(a):
                        "autoroutes": "static/data/highways.json",
                        "municipalities": "static/data/outlines.json and outlines_fine.json: code, name and part unchanged",
                        "boroughs": "Ville de Montréal, « Limites administratives de l'agglomération de Montréal » (CC BY 4.0): "
-                                   f"the 19 rows whose field TYPE is « {BOROUGH_TYPE} », the field NOM unchanged, in the file's order; "
+                                   f"the 19 rows whose field TYPE is « {BOROUGH_TYPE} », in the file's order; name_source is the "
+                                   "field NOM unchanged; name is the same except for six compound names, which the file joins "
+                                   "with a plain hyphen and which are written here with an en dash between the parts; "
                                    "the file is not in this repository"},
            "roads": roads,
            "places": {"municipalities": municipalities, "boroughs": boroughs}}

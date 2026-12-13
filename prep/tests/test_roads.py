@@ -38,6 +38,9 @@ CREDIT = {"roads": "map data © OpenStreetMap contributors (ODbL)",
 # ten names as OpenStreetMap writes them (its « name » tag): each must be found, by name, among the roads
 SPOT = ["Avenue du Parc", "Boulevard Saint-Laurent", "Rue Sherbrooke Est", "Rue Sherbrooke Ouest", "Chemin de la Côte-des-Neiges",
         "Boulevard Taschereau", "Boulevard des Laurentides", "Boulevard Curé-Labelle", "Boulevard Pie-IX", "Rue Saint-Denis"]
+# the six boroughs with a compound name, in the usual spelling (an en dash between the parts): the test's own list
+COMPOUND = ["Côte-des-Neiges–Notre-Dame-de-Grâce", "Rosemont–La Petite-Patrie", "Villeray–Saint-Michel–Parc-Extension",
+            "Mercier–Hochelaga-Maisonneuve", "Rivière-des-Prairies–Pointe-aux-Trembles", "L'Île-Bizard–Sainte-Geneviève"]
 # avenue du Parc at avenue du Mont-Royal (EPSG:32188): both names must pass there
 CROSSING = (297_822, 5_041_878)
 N = {"checks": 0}
@@ -227,13 +230,20 @@ def main():
     montreal = coarse_by_code[MONTREAL]
     edge = []
     for b in bs:
-        assert set(b) == {"name", "point"} and b["name"] and len(b["point"]) == 2 and all(type(v) is int for v in b["point"])
+        assert set(b) == {"name", "name_source", "point"} and b["name"] and b["name_source"] and len(b["point"]) == 2 and all(type(v) is int for v in b["point"])
+        # the two spellings differ only by en dashes in place of plain hyphens
+        assert b["name"].replace("–", "-") == b["name_source"] and "–" not in b["name_source"], (b["name"], b["name_source"])
         pt = shapely.Point(b["point"])
         assert montreal.contains(pt) and fine_by_code[MONTREAL].contains(pt), f"{b['name']}: the label point is not inside the municipality of Montréal"
         assert not water.contains(pt) and not water_f.contains(pt), f"{b['name']}: the label point is in the water"
         edge.append((min(float(shapely.distance(pt, shapely.boundary(montreal))), float(shapely.distance(pt, water))), b["name"]))
     assert len({tuple(b["point"]) for b in bs} | {tuple(m["point"]) for m in ms}) == 101
     edge.sort()
+    dashed = sorted(b["name"] for b in bs if b["name"] != b["name_source"])
+    assert dashed == sorted(COMPOUND), f"the names written with an en dash are not the six of the ruling: {dashed}"
+    assert len({b["name_source"] for b in bs}) == 19
+    passed("boroughs: two spellings; « name » has an en dash between the parts of the six compound names, and is « name_source » for "
+           "the 13 others: " + "; ".join(f"« {n} »" for n in dashed))
     passed("19 boroughs, 19 distinct names, each label point inside the polygon of the municipality of Montréal (code 66023) of outlines.json "
            f"and in no water polygon; the nearest to Montréal's limit or the water: {edge[0][0]:.0f} m ({edge[0][1]}); the 101 points are distinct")
 
@@ -276,13 +286,13 @@ def main():
         import geopandas as gpd
         lim = gpd.read_file(a.boroughs.expanduser())
         bor = lim[lim["TYPE"] == "Arrondissement"].to_crs(32188)
-        assert len(bor) == 19 and [b["name"] for b in bs] == list(bor["NOM"])
+        assert len(bor) == 19 and [b["name_source"] for b in bs] == list(bor["NOM"])
         for b, geom in zip(bs, bor.geometry.values):
             assert shapely.contains(geom, shapely.Point(b["point"])), f"{b['name']}: the label point is not inside the borough's polygon"
-        passed(f"boroughs: the 19 names are, letter for letter and in the file's order, the field NOM of the 19 rows of the City's file whose "
+        passed(f"boroughs: the 19 « name_source » are, letter for letter and in the file's order, the field NOM of the 19 rows of the City's file whose "
                f"TYPE is « Arrondissement » (of {len(lim)} rows; the other {len(lim) - 19}: {', '.join(sorted(set(lim['TYPE']) - {'Arrondissement'}))}); "
                f"each label point is inside its own borough's polygon")
-        print("      " + "; ".join(b["name"] for b in bs))
+        print("      " + "; ".join(b["name_source"] for b in bs))
 
     texts = list(strings(doc))
     for place, s in texts:

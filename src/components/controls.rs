@@ -9,7 +9,7 @@
 
 use leptos::prelude::*;
 
-use crate::state::{AppState, ModelStatus, FIRST_YEAR, LAST_YEAR};
+use crate::state::{AppState, ModelStatus, Tab, FIRST_YEAR, LAST_YEAR};
 
 /// Half the width of the slider's thumb in the browsers' own style, in CSS
 /// pixels: the thumb's centre runs from this far inside the track's ends.
@@ -28,7 +28,9 @@ pub fn Controls() -> impl IntoView {
             (FIRST_YEAR, LAST_YEAR)
         }
     });
-    let waiting = move || state.model.get() == ModelStatus::Loading;
+    // the years wait while the model's file loads; and on the Density tab while the model is switched
+    // on (that view stays at the end of the record's last year: the model is shown on the Map only)
+    let waiting = move || state.model.get() == ModelStatus::Loading || (state.tab.get() == Tab::Density && state.model.get().switched_on());
     let on_slide = move |ev: leptos::ev::Event| {
         if let Ok(year) = event_target_value(&ev).parse::<i32>() {
             state.map.with_value(|map| map.set_year(year));

@@ -162,7 +162,13 @@ fn ChartCard(
         s.push_str("</div>");
         s
     };
-    let sample = |item: &LegendItem| format!("<svg viewBox=\"0 0 30 12\" width=\"30\" height=\"12\" aria-hidden=\"true\">{}</svg>", charts::sample_svg(&item.colour, item.kind, 2.0, 6.0, 26.0));
+    // the sample of a line on a light plate with a thin dark outline: it reads on a light or on a dark ground
+    let sample = |item: &LegendItem| {
+        format!(
+            "<svg viewBox=\"0 0 34 12\" width=\"34\" height=\"12\" aria-hidden=\"true\"><rect x=\"0.5\" y=\"1.5\" width=\"33\" height=\"9\" rx=\"4.5\" fill=\"#ffffff\" stroke=\"#555555\" stroke-width=\"1\"/>{}</svg>",
+            charts::sample_svg(&item.colour, item.kind, 5.0, 6.0, 24.0)
+        )
+    };
     // what is under the title, and what is under the drawing, each as one block of HTML
     let top_html = move || format!("<h2>{}</h2>{}", esc(&title.get()), lead.get().iter().map(|line| format!("<p class=\"chart-lead\">{}</p>", esc(line))).collect::<String>());
     // the source line, with its link to the method view

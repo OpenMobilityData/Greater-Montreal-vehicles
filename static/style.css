@@ -9,12 +9,17 @@
    narrow window, a small panel at the top right in a wide one), the panel of
    a selection (above the legend in a narrow window, between the header and
    the legend in a wide one).
-   Three tabs (Map, Charts, Method): along the bottom edge in a narrow
-   window, under the thumb; at the top of the left column in a wide one.
+   Four tabs (Map, Density, Charts, Method): along the bottom edge in a
+   narrow window, under the thumb; at the top of the left column in a wide
+   one. The Density tab draws on the map's canvas, with a legend of its own.
    The Charts and Method tabs are pages that scroll, over the map (which
-   stays in the page, hidden, and draws nothing meanwhile). */
+   stays in the page, hidden, and draws nothing meanwhile).
+   One theme, a light one: the page says so (`color-scheme`), and every
+   colour swatch carries a thin light ring and a thin dark line around it, so
+   that it reads on a light ground and on a ground an extension has darkened. */
 
 :root {
+    color-scheme: only light;
     --ink: #222222;
     --muted: #555555;
     --panel: rgba(255, 255, 255, 0.94);
@@ -91,6 +96,39 @@ dd {
 
 .map:active {
     cursor: grabbing;
+}
+
+/* the road and place names, on a canvas of their own over the map: they let
+   the pointer through, and fade while the map moves */
+.labels {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.14s linear;
+}
+
+.no-webgl .labels {
+    display: none;
+}
+
+/* the credits of the roads and of the names, over the map where they are drawn */
+.credit {
+    position: absolute;
+    right: 6px;
+    bottom: calc(var(--gmv-bottom) + 4px);
+    max-width: min(70%, 560px);
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.82);
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.25;
+    text-align: right;
+    pointer-events: none;
 }
 
 .panel {
@@ -232,7 +270,50 @@ dd {
     flex: none;
     width: 9px;
     height: 9px;
+    /* room for the ring and the line around it */
+    margin: 2px;
     border-radius: 50%;
+    /* a thin light ring, then a thin dark line: the colour reads on a light or on a dark ground */
+    box-shadow: 0 0 0 1px #ffffff, 0 0 0 2px rgba(34, 34, 34, 0.62);
+}
+
+.swatch.square {
+    width: 13px;
+    border-radius: 2px;
+}
+
+/* ---- the legend of the density view */
+
+.legend-levels {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px 9px;
+    margin-top: 3px;
+    min-height: 2.9em;
+    align-content: flex-start;
+    font-variant-numeric: tabular-nums;
+}
+
+.legend-levels li {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.density-lines {
+    margin-top: 3px;
+}
+
+.density-lines span {
+    display: block;
+}
+
+.density-model {
+    margin-top: 3px;
+    padding: 2px 6px;
+    border-left: 3px solid var(--navy);
+    background: #f1f1f1;
 }
 
 .legend-fuel {
@@ -937,7 +1018,7 @@ dd {
 
 .tip-row {
     display: grid;
-    grid-template-columns: 9px 1fr auto;
+    grid-template-columns: 13px 1fr auto;
     column-gap: 7px;
     align-items: baseline;
 }

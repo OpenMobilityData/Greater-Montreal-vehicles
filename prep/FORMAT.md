@@ -267,8 +267,9 @@ The two files have the same structure, the same frame and the same municipalitie
 ## 5. `roads.json` (from `prep_roads.py`): main roads with their names, and place names, for the close zoom
 
 A sixth JSON file, with the conventions of section 0 (compact, one object, `format`, `signature`; EPSG:32188 in
-whole metres, `y` to the north; delta-encoded lines). It is meant to be loaded on zooming in. 420,947 bytes;
-136,784 gzip-compressed.
+whole metres, `y` to the north; delta-encoded lines). The app loads it once the dots are drawn (its place names
+are shown at the wide scales too), and at the latest when the scale goes below 25 m a pixel. 421,808 bytes;
+137,007 gzip-compressed.
 
 ```
 { "format": "greater-montreal-vehicles/roads/1", "signature", "what",
@@ -288,11 +289,13 @@ whole metres, `y` to the north; delta-encoded lines). It is meant to be loaded o
                "length_m": 35132,                        whole metres (u32 is enough)
                "lines": [ [x0, y0, dx1, dy1, …], … ] }, … ],                           1,985 roads, 4,060 lines
   "places": { "municipalities": [ { "code": "66023", "name": "Montréal", "part": "island", "point": [x, y] }, … ],   82
-              "boroughs":       [ { "name": "Le Plateau-Mont-Royal", "point": [x, y] }, … ] } }                      19
+              "boroughs":       [ { "name": "Rosemont–La Petite-Patrie",            the usual spelling: show this one
+                                    "name_source": "Rosemont-La Petite-Patrie",     the City file's field NOM, unchanged
+                                    "point": [x, y] }, … ] } }                                                       19
 ```
 
 In Rust: `name: String`, `class: String` (or an enum of the four), `length_m: u32`, `lines: Vec<Vec<i32>>`,
-`point: [i32; 2]`. `credit.roads` must be shown wherever the roads or their names are drawn, `credit.boroughs`
+`point: [i32; 2]`; for a borough also `name_source: String`. `credit.roads` must be shown wherever the roads or their names are drawn, `credit.boroughs`
 wherever the borough names are.
 
 **Roads.**
@@ -331,9 +334,14 @@ wherever the borough names are.
 **Places.**
 
 - `municipalities`: the 82, in the order of `outlines.json`, with its `code`, `name` and `part` unchanged.
-- `boroughs`: the 19 boroughs of the City of Montréal, in the order of the City's file, `name` being its field
-  `NOM` unchanged. The file joins the parts of a compound name with a plain hyphen (« Côte-des-Neiges-Notre-Dame-de-Grâce »,
-  « Rosemont-La Petite-Patrie ») and writes a straight apostrophe (« L'Île-Bizard-Sainte-Geneviève »). The boroughs
+- `boroughs`: the 19 boroughs of the City of Montréal, in the order of the City's file, each with two spellings.
+  `name_source` is the file's field `NOM` unchanged: the file joins the parts of a compound name with a plain hyphen
+  (« Côte-des-Neiges-Notre-Dame-de-Grâce ») and writes a straight apostrophe (« L'Île-Bizard-Sainte-Geneviève »).
+  `name` is the name to show: the same as `name_source` for 13 boroughs, and for the six compound names the usual
+  spelling, with an en dash (U+2013) between the parts and the hyphens inside a part kept: « Côte-des-Neiges–Notre-Dame-de-Grâce »,
+  « Rosemont–La Petite-Patrie », « Villeray–Saint-Michel–Parc-Extension », « Mercier–Hochelaga-Maisonneuve »,
+  « Rivière-des-Prairies–Pointe-aux-Trembles », « L'Île-Bizard–Sainte-Geneviève » (a table in `prep_roads.py`; the
+  apostrophe stays straight). Replacing each en dash of `name` by a hyphen gives `name_source`. The boroughs
   are parts of the municipality of Montréal (code `66023`), which has a label point of its own among the 82.
 - `point` is where to put the name: the centre of the largest circle that fits inside the largest land part of the
   polygon (the polygon less the water of `outlines.json`). It is inside the polygon in both outline files and in no

@@ -137,6 +137,7 @@ pub struct T {
 
     // The tabs
     pub tab_map: &'static str,
+    pub tab_density: &'static str,
     pub tab_charts: &'static str,
     pub tab_method: &'static str,
     /// The name of the row of tabs, for screen readers.
@@ -194,6 +195,23 @@ pub struct T {
     pub version: &'static str,
     /// The map without WebGL 2: under the note.
     pub fallback_note: &'static str,
+
+    // The density view
+    /// The unit of its levels.
+    pub density_unit: &'static str,
+    /// The two lines shown on the view, always (fixed wording).
+    pub density_line_1: &'static str,
+    pub density_line_2: &'static str,
+    /// How the terraces are cut and drawn (PROPOSED text).
+    pub density_steps: &'static str,
+    /// In the years of the model after 2025 (PROPOSED text).
+    pub density_model_note: &'static str,
+    /// The name of the view, for screen readers.
+    pub density_label: &'static str,
+
+    // The credits of the roads and of the borough names
+    /// The name of the line of credits on the map, for screen readers.
+    pub credits_label: &'static str,
 
     /// The method view (PROPOSED texts).
     pub m: M,
@@ -254,6 +272,15 @@ pub struct M {
 
     pub markers_h: &'static str,
     pub markers: &'static str,
+
+    /// The density view: its two fixed lines are `T::density_line_1` and
+    /// `T::density_line_2`; then the sentence on the cut at the water (fixed
+    /// wording).
+    pub density_h: &'static str,
+    pub density_cut: &'static str,
+    /// What the credits of `roads.json` are for, in the table of sources.
+    pub src_road_names: &'static str,
+    pub src_borough_names: &'static str,
 
     pub sources_h: &'static str,
     pub col_source: &'static str,
@@ -320,6 +347,7 @@ pub const EN: T = T {
     loading_model: "Loading the model…",
     model_failed: "The model could not be loaded.",
     tab_map: "Map",
+    tab_density: "Density",
     tab_charts: "Charts",
     tab_method: "Method",
     tabs_label: "Views",
@@ -354,6 +382,13 @@ pub const EN: T = T {
     million_suffix: "M",
     version: "version",
     fallback_note: "The municipalities are shown without the dots and the autoroutes.",
+    density_unit: "vehicles per km²",
+    density_line_1: "vehicles by the address of registration: not traffic, not parked cars",
+    density_line_2: "a model below the municipality; before 2011 the placement is modelled from building age",
+    density_steps: "terraces at 250, then at every 1,000; heights to scale",
+    density_model_note: "The model after 2025 is shown on the Map tab only: this view stays at the end of 2025.",
+    density_label: "Density of registered vehicles over the 82 municipalities, as terraces",
+    credits_label: "Credits of the roads and of the names",
     m: EN_M,
 };
 
@@ -432,6 +467,11 @@ pub const EN_M: M = M {
 
     markers_h: "The markers",
     markers: "Historical events and openings of autoroutes are shown « for orientation only »; none is offered as a cause of anything in the curve.",
+
+    density_h: "The density view",
+    density_cut: "the smoothed surface is cut at the water: 3 to 5 % of it falls on water or outside the 82 and is not shown",
+    src_road_names: "Main roads and their names, on zooming in",
+    src_borough_names: "Names of Montréal’s boroughs",
 
     sources_h: "Sources and licences",
     col_source: "Source",

@@ -1,12 +1,13 @@
-//! The tabs (Map, Charts, Method) and the bar at the top of the tabs other
-//! than the map.
+//! The tabs (Map, Density, Charts, Method) and the bar at the top of the
+//! tabs that are pages (Charts, Method).
 //!
 //! A narrow window (a phone held upright) has the tabs along its bottom
 //! edge, under the thumb; a wide one at the top of the left column. The tab
 //! shown is kept in the address (`tab=`).
 //!
 //! The map is told when it is no longer shown: it then asks for no frame
-//! and draws nothing (`MapHandle::set_active`).
+//! and draws nothing (`MapHandle::set_view`). The Map and the Density tabs
+//! share the canvas, the camera, the year, play and the switch of the model.
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -27,9 +28,13 @@ pub fn set_tab(state: AppState, tab: Tab) {
     }
     state.markers_open.set(false);
     state.map.with_value(|map| {
-        map.set_active(tab == Tab::Map);
+        map.set_view(tab);
         map.write_address();
     });
+    if tab.on_canvas() {
+        // the legend of the tab shown is in the page a moment later: the panels are measured again then
+        request_animation_frame(move || state.map.with_value(|map| map.refresh_layout()));
+    }
 }
 
 /// Show the method view at one of its sections.
@@ -46,8 +51,11 @@ pub fn TabBar() -> impl IntoView {
     // the row of tabs as one block of HTML; a click is read from the button's own word
     let html = move || {
         let shown = state.tab.get();
+        // without WebGL 2 there is no density view
+        let webgl = state.webgl.get();
         Tab::ALL
             .into_iter()
+            .filter(|tab| webgl || *tab != Tab::Density)
             .map(|tab| format!("<button class=\"tab\" type=\"button\" role=\"tab\" data-tab=\"{}\" aria-selected=\"{}\">{}</button>", tab.code(), tab == shown, tab.label(t())))
             .collect::<String>()
     };

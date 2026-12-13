@@ -15,17 +15,32 @@
 //! dirty and asks for one animation frame; play, gestures and the measuring
 //! runs draw every frame.
 //!
-//! And only while the Map tab is shown (`set_active`): with another tab on
-//! screen no animation frame is asked for and nothing is drawn; what changes
-//! meanwhile (a year or a selection restored from the address, data that
-//! arrive) is drawn when the map is shown again. `window.gmvFrames()` gives
-//! the number of frames drawn since the page was loaded, for test drivers.
+//! And only while a tab that shows the canvas is on screen (`set_view`): the
+//! Map tab, or the Density tab, which shares the canvas, the camera, the
+//! time, play and the switch of the model. With another tab on screen no
+//! animation frame is asked for and nothing is drawn; what changes meanwhile
+//! (a year or a selection restored from the address, data that arrive) is
+//! drawn when the canvas is shown again. `window.gmvFrames()` gives the
+//! number of frames of the map of dots drawn since the page was loaded, and
+//! `window.gmvDensityFrames()` those of the density view, for test drivers:
+//! while the Density tab is shown the map of dots draws no frame.
+//!
+//! The density view (`density.rs`, `data/density.rs`): the same frame loop
+//! draws it; its surface is made again only when the time shown changes.
+//!
+//! Road and place names (`roads.rs`, `labels.rs`): `roads.json` is fetched
+//! when the scale first goes below 25 m a pixel; the names are laid out on a
+//! canvas of their own, over the map, a moment after the camera has come to
+//! rest, and hidden while it moves.
 
 pub mod basemap;
 pub mod camera;
+pub mod density;
 pub mod dots;
 pub mod gl;
 pub mod highways;
+pub mod labels;
+pub mod roads;
 pub mod select;
 
 use std::cell::{Cell, RefCell};
@@ -38,13 +53,16 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
+use crate::data::density::{level_index, level_value, DensityCells, Surface};
 use crate::data::grid::TIME_UNITS;
-use crate::data::types::{Highways, Markers, Outlines, Values};
+use crate::data::types::{Highways, Markers, Outlines, Roads, Values};
 use basemap::LevelBuilder;
 use crate::state::{Fragment, ModelStatus, PerfLine, ScaleBar, Selection, Tab, Test, FIRST_YEAR, LAST_YEAR};
 use camera::{Bounds, Camera, Viewport, CLOSEST_M_PER_PX, ZOOM_STEP};
 use dots::{DotBuffer, DotsLayer, ModelDraw};
+use density::DensityLayer;
 use gl::{DrawStats, Frame, Highlight, Marked, Renderer};
+use labels::LabelData;
 use select::{HighwayShapes, Shapes};
 
 /// Play: this many milliseconds a year.
@@ -76,6 +94,8 @@ const MODEL_FADE_MS: f64 = 1000.0;
 /// The display time of the end of the record's last year: where the model
 /// after 2025 starts.
 const BASE_T: f64 = LAST_YEAR as f64 + 1.0;
+/// The names are laid out this long after the camera last moved.
+const LABELS_DELAY_MS: i32 = 180;
 
 /// The signals the map writes to.
 #[derive(Clone, Copy)]
@@ -90,8 +110,16 @@ pub struct MapSignals {
     pub model: RwSignal<ModelStatus>,
     pub markers_shown: RwSignal<u64>,
     /// The tab shown (read for the address; the map is told of a change by
-    /// `set_active`).
+    /// `set_view`).
     pub tab: RwSignal<Tab>,
+    /// The credits of `roads.json` (roads, boroughs), once it is loaded.
+    pub credit: RwSignal<Option<(String, String)>>,
+    /// What of `roads.json` is on the map now: bit 0 the roads or their
+    /// names, bit 1 names of boroughs.
+    pub roads_shown: RwSignal<u8>,
+    /// The number of levels the density view reaches at the end of the
+    /// record's last year (0 until its cells are built).
+    pub density_levels: RwSignal<usize>,
 }
 
 /// The times of the steps that bring the model after 2025 to the graphics
@@ -165,6 +193,11 @@ struct Script {
     max_vertices: u32,
     saved_cam: Camera,
     saved_t: f64,
+    /// The density run: where its second part (zoom and pan) starts in
+    /// `intervals` and in `draws`.
+    part_two: Option<(usize, usize)>,
+    /// The density run: the times of each surface made (sum, smooth, upload).
+    surfaces: Vec<(f64, f64, f64)>,
 }
 
 /// What a frame tells the page, applied once the map is no longer borrowed.
@@ -177,6 +210,9 @@ struct Ui {
     again: bool,
     view_changed: bool,
     fetch_fine: bool,
+    fetch_roads: bool,
+    /// The camera is no longer where the names were laid out.
+    labels_stale: bool,
     markers: Option<u64>,
 }
 
@@ -256,10 +292,37 @@ struct MapCore {
     model_load: Option<ModelTimes>,
     /// The browser took the WebGL context away (it may give it back).
     context_lost: bool,
-    /// The Map tab is shown: frames are asked for and drawn only then.
+    /// A tab that shows the canvas is on screen (Map or Density): frames
+    /// are asked for and drawn only then.
     active: bool,
-    /// The frames drawn since the page was loaded.
+    /// The frames of the map of dots drawn since the page was loaded.
     frames: Rc<Cell<u64>>,
+    /// The Density tab is shown: the canvas draws the density view.
+    density_tab: bool,
+    /// The living dots of each 250 m cell at each year end (built when the
+    /// Density tab is first shown), and the surface of the time shown.
+    density_cells: Option<DensityCells>,
+    density_loading: bool,
+    density_surface: Surface,
+    /// The time whose surface is on the graphics card.
+    density_t: Option<f64>,
+    /// The highest level that surface reaches, in vehicles per km².
+    density_top: f64,
+    /// The times of the last surface made: sum, smooth, upload (ms).
+    density_ms: (f64, f64, f64),
+    density_frames: Rc<Cell<u64>>,
+    /// `roads.json`, ready for the screen (fetched on zooming in).
+    roads: Option<LabelData>,
+    roads_requested: bool,
+    /// The canvas of the names, over the map.
+    labels: Option<(HtmlCanvasElement, web_sys::CanvasRenderingContext2d)>,
+    /// The camera and the canvas the names were laid out for.
+    labels_cam: Option<(Camera, Viewport)>,
+    labels_hidden: bool,
+    /// How many times the names were laid out (for test drivers).
+    label_layouts: u32,
+    /// The widths of the texts already measured: (style, size, text).
+    label_widths: std::collections::HashMap<(labels::Style, u32, String), f32>,
 }
 
 fn now_ms() -> f64 {
@@ -364,6 +427,23 @@ impl MapCore {
         }
     }
 
+    /// The order in which the municipalities' names are tried: by their
+    /// count of the last year the public table has, the largest first (the
+    /// count orders the names; it is not shown).
+    fn rank_places(&mut self) {
+        let (Some(values), Some(data)) = (&self.values, &mut self.roads) else {
+            return;
+        };
+        let Some((_, last)) = values.municipal_years() else {
+            return;
+        };
+        let mut order: Vec<(i64, usize)> = data.municipalities.iter().enumerate().map(|(i, m)| (values.municipal_count(&m.code, last).unwrap_or(0), i)).collect();
+        order.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (rank, (_, i)) in order.into_iter().enumerate() {
+            data.municipalities[i].rank = rank as u32;
+        }
+    }
+
     /// The outlines for a tap: those the base map draws at this scale.
     fn shapes_in_use(&self) -> Option<&Shapes> {
         if self.cam.scale < basemap::FINE_BELOW_M_PER_PX {
@@ -438,6 +518,28 @@ impl MapCore {
         }
     }
 
+    /// How much the ground is shortened up the screen: the sine of the angle
+    /// of view under the density view, 1 on the map of dots.
+    fn tilt(&self) -> f64 {
+        if self.density_tab {
+            density::sin_elevation()
+        } else {
+            1.0
+        }
+    }
+
+    /// A height on the screen as the camera's arithmetic wants it: the
+    /// camera works on the flat map, and under the density view the ground
+    /// is shortened about the middle of the canvas.
+    fn flat_y(&self, sy: f64) -> f64 {
+        self.vp.h / 2.0 + (sy - self.vp.h / 2.0) / self.tilt()
+    }
+
+    /// A finger or a button is down on the map.
+    fn playing_gesture(&self) -> bool {
+        !self.pointers.is_empty() || self.zoom_anim.is_some()
+    }
+
     fn after_camera_change(&mut self) {
         self.follow_widest = self.cam.is_widest(&self.bounds, &self.vp);
         self.dirty = true;
@@ -485,7 +587,82 @@ impl MapCore {
         self.dirty = true;
     }
 
+    /// The time the density view shows: the time shown, and in the years of
+    /// the model after 2025 the end of the record's last year.
+    fn density_time(&self) -> f64 {
+        self.t.min(BASE_T)
+    }
+
+    /// One frame of the density view: the surface is made again only when
+    /// the time shown has changed.
+    fn draw_density(&mut self, timed: bool) -> f64 {
+        let t = self.density_time();
+        let frame = Frame { cam: self.cam, vp: self.vp, t, year0: self.year0, n_dots: 0.0, wide_scale: self.wide_scale, model: None, marked: Marked::Nothing };
+        let Some(r) = &mut self.renderer else {
+            return 0.0;
+        };
+        let t0 = if timed { now_ms() } else { 0.0 };
+        if r.density.is_none() {
+            match DensityLayer::new(&r.gl) {
+                Ok(layer) => r.density = Some(layer),
+                Err(e) => web_sys::console::error_1(&JsValue::from_str(&format!("the density view: {e}"))),
+            }
+            self.density_t = None;
+        }
+        if let Some(layer) = &mut r.density {
+            if !layer.has_mask() {
+                match layer.make_mask(&r.gl, &r.basemap, &self.bounds) {
+                    Ok(true) => {
+                        if let Some((w, h, m)) = layer.mask_info() {
+                            web_sys::console::log_1(&JsValue::from_str(&format!("density view: the land of the 82 drawn into a texture of {w} x {h} ({m:.1} m a pixel)")));
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(e) => web_sys::console::error_1(&JsValue::from_str(&format!("the density view: {e}"))),
+                }
+            }
+            if let Some(cells) = &self.density_cells {
+                if self.density_t != Some(t) || !layer.has_surface {
+                    let a = now_ms();
+                    self.density_surface.sum(cells, t);
+                    let b = now_ms();
+                    self.density_surface.smooth();
+                    let c = now_ms();
+                    if let Err(e) = layer.set_surface(&r.gl, &self.density_surface.texels, &self.density_surface.blocks) {
+                        web_sys::console::error_1(&JsValue::from_str(&e));
+                    }
+                    let d = now_ms();
+                    self.density_ms = (b - a, c - b, d - c);
+                    self.density_t = Some(t);
+                    self.density_top = level_index(self.density_surface.max).map(level_value).unwrap_or(0.0);
+                    if let Some(s) = &mut self.script {
+                        s.surfaces.push(self.density_ms);
+                    }
+                }
+            }
+        }
+        r.draw_density(&frame, self.density_top);
+        self.dirty = false;
+        self.density_frames.set(self.density_frames.get() + 1);
+        if timed {
+            let mut px = [0u8; 4];
+            let _ = r.gl.read_pixels_with_opt_u8_array(0, 0, 1, 1, gl::Gl::RGBA, gl::Gl::UNSIGNED_BYTE, Some(&mut px));
+            now_ms() - t0
+        } else {
+            0.0
+        }
+    }
+
+    /// The density view can be drawn in full: its cells are built and the
+    /// land texture is made.
+    fn density_ready(&self) -> bool {
+        self.density_cells.is_some() && self.renderer.as_ref().and_then(|r| r.density.as_ref()).is_some_and(|d| d.has_mask() && d.has_surface)
+    }
+
     fn draw(&mut self, timed: bool) -> f64 {
+        if self.density_tab {
+            return self.draw_density(timed);
+        }
         let frame = Frame {
             cam: self.cam,
             vp: self.vp,
@@ -530,9 +707,23 @@ impl MapCore {
             self.fade = 0.0;
             self.fade_anim = None;
         }
+        if kind == Test::Density && !(self.density_tab && self.density_ready()) {
+            // the run of the density view needs its cells and its land texture
+            return;
+        }
         self.playing = false;
         self.zoom_anim = None;
-        self.script = Some(Script { kind, start_ms: None, intervals: Vec::new(), draws: Vec::new(), max_vertices: 0, saved_cam: self.cam, saved_t: self.t });
+        self.script = Some(Script {
+            kind,
+            start_ms: None,
+            intervals: Vec::new(),
+            draws: Vec::new(),
+            max_vertices: 0,
+            saved_cam: self.cam,
+            saved_t: self.t,
+            part_two: None,
+            surfaces: Vec::new(),
+        });
         self.dirty = true;
     }
 
@@ -545,9 +736,25 @@ impl MapCore {
             return false;
         };
         let start = *s.start_ms.get_or_insert(now);
-        let u = ((now - start) / TEST_MS).clamp(0.0, 1.0);
+        let mut u = ((now - start) / TEST_MS).clamp(0.0, 1.0);
         let (first, last) = (FIRST_YEAR as f64, LAST_YEAR as f64 + 1.0);
-        match s.kind {
+        // the density run: the sweep of the years, then the zoom and pan, each over the usual time
+        let mut kind = s.kind;
+        let mut over = u >= 1.0;
+        if kind == Test::Density {
+            let both = ((now - start) / (2.0 * TEST_MS)).clamp(0.0, 1.0);
+            over = both >= 1.0;
+            if both < 0.5 {
+                (kind, u) = (Test::Sweep, both / 0.5);
+            } else {
+                (kind, u) = (Test::Zoom, (both - 0.5) / 0.5);
+                if s.part_two.is_none() {
+                    s.part_two = Some((s.intervals.len(), s.draws.len()));
+                }
+            }
+        }
+        match kind {
+            Test::Density => {}
             Test::Sweep => {
                 self.cam = widest;
                 self.t = if u < 0.5 { first + (last - first) * (u / 0.5) } else { last - (last - first) * ((u - 0.5) / 0.5) };
@@ -576,7 +783,7 @@ impl MapCore {
             }
         }
         self.dirty = true;
-        u < 1.0
+        !over
     }
 
     fn finish_script(&mut self) {
@@ -589,26 +796,43 @@ impl MapCore {
             Test::Sweep => "sweep",
             Test::Zoom => "zoom",
             Test::Model => "model",
+            Test::Density => "density",
         };
         let renderer = self.renderer.as_ref().map(|r| r.renderer_name()).unwrap_or_default();
-        let json = serde_json::json!({
+        let three = |v: &[f64]| {
+            let (mean, p95, worst) = summary(v);
+            serde_json::json!({ "mean": (mean * 100.0).round() / 100.0, "p95": (p95 * 100.0).round() / 100.0, "worst": (worst * 100.0).round() / 100.0 })
+        };
+        let seconds = if s.kind == Test::Density { 2.0 * TEST_MS / 1000.0 } else { TEST_MS / 1000.0 };
+        let mut json = serde_json::json!({
             "test": name,
-            "seconds": TEST_MS / 1000.0,
+            "seconds": seconds,
             "frames": s.intervals.len() + 1,
-            "frame_ms": { "mean": (mean * 100.0).round() / 100.0, "p95": (p95 * 100.0).round() / 100.0, "worst": (worst * 100.0).round() / 100.0 },
-            "draw_and_read_back_ms": { "mean": (dmean * 100.0).round() / 100.0, "p95": (dp95 * 100.0).round() / 100.0, "worst": (dworst * 100.0).round() / 100.0 },
+            "frame_ms": three(&s.intervals),
+            "draw_and_read_back_ms": three(&s.draws),
             "most_dot_vertices_in_a_frame": s.max_vertices,
             "canvas_css_px": [self.vp.w, self.vp.h],
             "device_pixel_ratio": self.vp.dpr,
             "renderer": renderer,
-        })
-        .to_string();
+        });
+        if s.kind == Test::Density {
+            // the two parts of the run apart, and the times of the surfaces made
+            let (i, d) = s.part_two.unwrap_or((s.intervals.len(), s.draws.len()));
+            let column = |f: fn(&(f64, f64, f64)) -> f64| s.surfaces.iter().map(f).collect::<Vec<f64>>();
+            json["sweep"] = serde_json::json!({ "frames": i + 1, "frame_ms": three(&s.intervals[..i]), "draw_and_read_back_ms": three(&s.draws[..d]) });
+            json["zoom_and_pan"] = serde_json::json!({ "frames": s.intervals.len() - i, "frame_ms": three(&s.intervals[i..]), "draw_and_read_back_ms": three(&s.draws[d..]) });
+            json["surfaces_made"] = serde_json::json!(s.surfaces.len());
+            json["surface_ms"] = serde_json::json!({ "sum": three(&column(|t| t.0)), "smooth": three(&column(|t| t.1)), "upload": three(&column(|t| t.2)) });
+            json["map_frames_meanwhile"] = serde_json::json!(self.frames.get());
+            json["density_frames"] = serde_json::json!(self.density_frames.get());
+        }
+        let json = json.to_string();
         web_sys::console::log_1(&JsValue::from_str(&json));
         set_global("gmvTestResult", &JsValue::from_str(&json));
         self.test_result = Some(format!(
             "test {name}: {} frames in {:.0} s; frame mean {mean:.1} ms, 95th percentile {p95:.1} ms, worst {worst:.1} ms; drawing and reading one pixel back: mean {dmean:.1} ms, 95th percentile {dp95:.1} ms, worst {dworst:.1} ms",
             s.intervals.len() + 1,
-            TEST_MS / 1000.0
+            seconds
         ));
         self.cam = s.saved_cam;
         self.t = s.saved_t;
@@ -631,7 +855,36 @@ impl MapCore {
         )));
         let year = self.year();
         let show = |v: Option<i64>| v.map(|n| crate::i18n::group_digits(n, ",")).unwrap_or_else(|| "…".into());
-        if self.in_model() {
+        if self.density_tab {
+            // the density view: the sum of its surface beside the published value, and the times of its steps
+            lines.clear();
+            lines.push(line(format!("density view: frame time, last {} frames drawn: mean {mean:.1} ms, 95th percentile {p95:.1} ms", recent.len())));
+            let year = ((self.density_time() + 1e-9).floor() as i32 - 1).clamp(FIRST_YEAR, LAST_YEAR);
+            if self.density_cells.is_some() && self.density_t.is_some() {
+                let whole = self.density_time().fract() == 0.0;
+                let sum = self.density_surface.smooth_vehicles();
+                let from_values = self.values.as_ref().and_then(|v| v.total(year));
+                let differ = whole && from_values.is_some_and(|v| (sum - v as f64).abs() > 0.5);
+                lines.push(PerfLine {
+                    text: format!(
+                        "smoothed surface, end of {year}: its sum {} vehicles | values.json {}{}; highest level reached {}",
+                        crate::i18n::group_digits(sum.round() as i64, ","),
+                        show(from_values),
+                        if !whole { "  (between two year ends)" } else if differ { "  ✗ NOT EQUAL" } else if from_values.is_some() { "  ✓ equal" } else { "" },
+                        crate::i18n::group_digits(self.density_top as i64, ",")
+                    ),
+                    alert: differ,
+                });
+                lines.push(line(format!(
+                    "last surface made: sum {:.2} ms, smooth {:.2} ms, upload {:.2} ms; height {} m for 1 vehicle per km2; seen from {}° above the horizon",
+                    self.density_ms.0,
+                    self.density_ms.1,
+                    self.density_ms.2,
+                    density::METRES_PER_VEHICLE_PER_KM2,
+                    density::VIEW_ELEVATION_DEG
+                )));
+            }
+        } else if self.in_model() {
             let (first, _) = self.model_years();
             let from_file = self.model_counts.as_ref().and_then(|c| c.get((year - first) as usize).copied()).map(|n| n as i64);
             let from_values = self.values.as_ref().and_then(|v| v.model_remaining(year));
@@ -660,7 +913,7 @@ impl MapCore {
                 alert: differ,
             });
         }
-        if let (Some(v), Some(_)) = (&self.values, self.model_draw()) {
+        if let (Some(v), Some(_), false) = (&self.values, self.model_draw(), self.density_tab) {
             // in the model, and while the picture fades back from it
             lines.push(line(format!(
                 "dots of the end of {LAST_YEAR} that are not in the model's picture: {}, drawn at {:.2} of the others' opacity",
@@ -802,6 +1055,13 @@ impl MapCore {
                 self.ready_flagged = true;
                 set_global("gmvReady", &JsValue::TRUE);
             }
+            if self.density_tab {
+                // for test drivers: the density view is drawn in full
+                set_global("gmvDensityReady", &JsValue::from_bool(self.density_ready()));
+                if self.test == Some(Test::Density) && self.script.is_none() && self.test_result.is_none() {
+                    self.start_script_if_ready();
+                }
+            }
         } else if self.renderer.is_none() && !self.context_lost {
             // without WebGL 2 nothing is drawn here (the plain map follows
             // the year by itself); the clock of play runs all the same
@@ -832,6 +1092,17 @@ impl MapCore {
             self.fine_requested = true;
             ui.fetch_fine = true;
         }
+        // the main roads and the names: fetched when the map of dots is first seen at their scale; and,
+        // outside a measuring run, as soon as the dots are drawn, because the file also holds the places
+        // of the municipalities' names, which are shown at the wide scales
+        let wanted = self.cam.scale < labels::ROADS_BELOW || (self.ready_flagged && self.test.is_none());
+        if !self.density_tab && wanted && !self.roads_requested && self.have_outlines && self.renderer.is_some() {
+            self.roads_requested = true;
+            ui.fetch_roads = true;
+        }
+        // the names were laid out for another camera, or for another canvas
+        // (not during a measuring run, and not under the density view, which has none)
+        ui.labels_stale = self.labels.is_some() && !self.density_tab && self.script.is_none() && self.labels_cam != Some((self.cam, self.vp));
         ui
     }
 }
@@ -841,6 +1112,9 @@ struct Inner {
     raf: RefCell<Option<Closure<dyn FnMut(f64)>>>,
     url_cb: RefCell<Option<Closure<dyn FnMut()>>>,
     url_timer: Cell<Option<i32>>,
+    /// Lays the names out a moment after the camera has come to rest.
+    labels_cb: RefCell<Option<Closure<dyn FnMut()>>>,
+    labels_timer: Cell<Option<i32>>,
     listeners: RefCell<Vec<Closure<dyn FnMut(web_sys::Event)>>>,
     observer: RefCell<Option<(web_sys::ResizeObserver, Closure<dyn FnMut(JsValue)>)>>,
     /// Loads the data files again (after the WebGL context was restored).
@@ -920,19 +1194,37 @@ impl MapHandle {
             model_counts: None,
             model_load: None,
             context_lost: false,
-            active: fragment.tab == Tab::Map,
+            active: fragment.tab.on_canvas(),
             frames: Rc::new(Cell::new(0)),
+            density_tab: fragment.tab == Tab::Density,
+            density_cells: None,
+            density_loading: false,
+            density_surface: Surface::new(),
+            density_t: None,
+            density_top: 0.0,
+            density_ms: (0.0, 0.0, 0.0),
+            density_frames: Rc::new(Cell::new(0)),
+            roads: None,
+            roads_requested: false,
+            labels: None,
+            labels_cam: None,
+            labels_hidden: true,
+            label_layouts: 0,
+            label_widths: std::collections::HashMap::new(),
         };
-        // for test drivers: the number of frames drawn so far
-        let frames = core.frames.clone();
-        let counter = Closure::<dyn Fn() -> f64>::new(move || frames.get() as f64);
-        set_global("gmvFrames", counter.as_ref());
-        counter.forget();
+        // for test drivers: the number of frames drawn so far, of the map of dots and of the density view
+        for (name, frames) in [("gmvFrames", core.frames.clone()), ("gmvDensityFrames", core.density_frames.clone())] {
+            let counter = Closure::<dyn Fn() -> f64>::new(move || frames.get() as f64);
+            set_global(name, counter.as_ref());
+            counter.forget();
+        }
         let handle = MapHandle(Rc::new(Inner {
             core: RefCell::new(core),
             raf: RefCell::new(None),
             url_cb: RefCell::new(None),
             url_timer: Cell::new(None),
+            labels_cb: RefCell::new(None),
+            labels_timer: Cell::new(None),
             listeners: RefCell::new(Vec::new()),
             observer: RefCell::new(None),
             reload: RefCell::new(None),
@@ -948,6 +1240,13 @@ impl MapHandle {
             if let Some(inner) = weak.upgrade() {
                 inner.url_timer.set(None);
                 MapHandle(inner).write_address();
+            }
+        }));
+        let weak = Rc::downgrade(&handle.0);
+        *handle.0.labels_cb.borrow_mut() = Some(Closure::new(move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.labels_timer.set(None);
+                MapHandle(inner).layout_labels();
             }
         }));
         handle
@@ -980,20 +1279,29 @@ impl MapHandle {
         self.apply(ui);
     }
 
-    /// The Map tab is shown (`true`) or another tab is (`false`). Leaving
-    /// the map completes a year in play, as a pause does, and stops every
-    /// animation; coming back fits the canvas again and draws one frame.
-    pub fn set_active(&self, on: bool) {
+    /// A tab is shown. The Map and the Density tabs show the canvas; under
+    /// the others the canvas is hidden and draws nothing. Leaving the canvas
+    /// completes a year in play, as a pause does, and stops every animation;
+    /// coming back fits the canvas again and draws one frame. Between the
+    /// Map and the Density tabs the camera, the time and play are kept.
+    pub fn set_view(&self, tab: Tab) {
+        let (on, density) = (tab.on_canvas(), tab == Tab::Density);
         let (signals, year) = {
             let mut guard = self.0.core.borrow_mut();
             let core = &mut *guard;
-            if core.active == on {
+            if core.active == on && core.density_tab == density {
                 return;
             }
+            let was_on = core.active;
             core.active = on;
+            core.density_tab = density;
+            core.pointers.clear();
+            core.press = None;
             if on {
                 core.dirty = true;
-                core.last_continuous = false;
+                if !was_on {
+                    core.last_continuous = false;
+                }
             } else {
                 if core.playing {
                     core.playing = false;
@@ -1001,14 +1309,17 @@ impl MapHandle {
                     core.t = (core.t - 1e-9).ceil().min(last as f64 + 1.0);
                 }
                 core.zoom_anim = None;
-                core.pointers.clear();
-                core.press = None;
             }
+            // the names belong to the map of dots: they are laid out again, or cleared
+            core.labels_cam = None;
             (core.signals, core.year())
         };
         if on {
             self.on_resize();
             self.request_frame();
+            if density {
+                self.load_density_cells();
+            }
         } else {
             if signals.playing.get_untracked() {
                 signals.playing.set(false);
@@ -1017,6 +1328,8 @@ impl MapHandle {
                 signals.year.set(year);
             }
         }
+        self.hide_labels();
+        self.schedule_labels();
         self.schedule_address();
     }
 
@@ -1046,6 +1359,14 @@ impl MapHandle {
         }
         if ui.fetch_fine {
             self.load_fine_outlines();
+        }
+        if ui.fetch_roads {
+            self.load_roads();
+        }
+        if ui.labels_stale {
+            // the camera moved: the names fade, and are laid out again once it rests
+            self.hide_labels();
+            self.schedule_labels();
         }
         if address {
             self.schedule_address();
@@ -1318,6 +1639,13 @@ impl MapHandle {
                 core.fade_anim = None;
             }
             core.rebuild_highlight();
+            // the roads' lines again (their data are kept); the density view makes its textures again by itself
+            if let (Some(r), Some(data)) = (&mut core.renderer, &core.roads) {
+                if let Err(e) = r.roads.set(&r.gl, data) {
+                    web_sys::console::error_1(&JsValue::from_str(&e));
+                }
+            }
+            core.density_t = None;
             core.dirty = true;
             core.model_status()
         };
@@ -1382,6 +1710,13 @@ impl MapHandle {
         }
     }
 
+    /// The panels changed (another tab's legend is in the page): measure
+    /// them again, fit the canvas, draw.
+    pub fn refresh_layout(&self) {
+        self.on_resize();
+        self.schedule_labels();
+    }
+
     fn on_resize(&self) {
         if !self.0.core.borrow().active {
             // another tab is shown: the canvas is fitted when the map comes back
@@ -1430,9 +1765,10 @@ impl MapHandle {
                     if let Some(press) = &mut core.press {
                         press.moved += (x - ox).abs() + (y - oy).abs();
                     }
+                    let tilt = core.tilt();
                     if core.pointers.len() == 1 {
                         let (bounds, vp) = (core.bounds, core.vp);
-                        core.cam.pan_px(&bounds, &vp, x - ox, y - oy);
+                        core.cam.pan_px(&bounds, &vp, x - ox, (y - oy) / tilt);
                     } else if core.pointers.len() == 2 {
                         // two fingers: the map follows their middle and their spread
                         let other = &core.pointers[1 - i];
@@ -1442,8 +1778,8 @@ impl MapHandle {
                         let d0 = ((ox - qx).powi(2) + (oy - qy).powi(2)).sqrt().max(1.0);
                         let d1 = ((x - qx).powi(2) + (y - qy).powi(2)).sqrt().max(1.0);
                         let (bounds, vp) = (core.bounds, core.vp);
-                        core.cam.pan_px(&bounds, &vp, m1x - m0x, m1y - m0y);
-                        core.cam.zoom_about(&bounds, &vp, m1x, m1y, d0 / d1);
+                        core.cam.pan_px(&bounds, &vp, m1x - m0x, (m1y - m0y) / tilt);
+                        core.cam.zoom_about(&bounds, &vp, m1x, core.flat_y(m1y), d0 / d1);
                     }
                     core.after_camera_change();
                 }
@@ -1461,15 +1797,18 @@ impl MapHandle {
                                     Some((at, tx, ty)) if quick && now - at < DOUBLE_TAP_MS && (tx - press.x).abs() + (ty - press.y).abs() < DOUBLE_TAP_PX => {
                                         // the second tap of a double tap: zoom, and
                                         // give back what the first tap had selected over
-                                        zoom_at = Some((press.x, press.y));
+                                        zoom_at = Some((press.x, core.flat_y(press.y)));
                                         give_back = core.before_tap.take();
                                     }
                                     _ => {
                                         if quick {
                                             core.last_tap = Some((now, press.x, press.y));
                                         }
-                                        core.before_tap = Some(core.selection.clone());
-                                        tap_at = Some((press.x, press.y));
+                                        // the density view has no read-out and no selection: a tap does nothing there
+                                        if !core.density_tab {
+                                            core.before_tap = Some(core.selection.clone());
+                                            tap_at = Some((press.x, press.y));
+                                        }
                                     }
                                 }
                             }
@@ -1550,7 +1889,7 @@ impl MapHandle {
             let factor = (dy * k).clamp(-1.0, 1.0).exp();
             core.zoom_anim = None;
             let (bounds, vp) = (core.bounds, core.vp);
-            core.cam.zoom_about(&bounds, &vp, ev.offset_x() as f64, ev.offset_y() as f64, factor);
+            core.cam.zoom_about(&bounds, &vp, ev.offset_x() as f64, core.flat_y(ev.offset_y() as f64), factor);
             core.after_camera_change();
         }
         self.after_gesture();
@@ -1637,9 +1976,11 @@ impl MapHandle {
                 set_class_colours(r, &values);
             }
             core.values = Some(values);
+            core.rank_places();
             core.start_script_if_ready();
         }
         self.touch();
+        self.schedule_labels();
     }
 
     /// The windows of the markers: the map tells the page which are listed
@@ -1963,6 +2304,10 @@ impl MapHandle {
         self.touch();
         // the model after 2025 was asked for before the dots were there
         self.load_model();
+        // and so was the density view, if its tab is the one shown
+        if self.0.core.borrow().density_tab {
+            self.load_density_cells();
+        }
         Ok(ms)
     }
 
@@ -1993,6 +2338,325 @@ impl MapHandle {
     pub fn has_renderer(&self) -> bool {
         self.0.core.borrow().renderer.is_some()
     }
+
+    // ------------------------------------------------------------ the density view
+
+    /// Build the cells of the density view from the grid file's bytes (kept
+    /// since the dots were loaded): the lives are decoded again and summed
+    /// into cells of 250 m, year end by year end; the dots are not built
+    /// again. Once, when the Density tab is first shown.
+    fn load_density_cells(&self) {
+        let bytes = {
+            let mut core = self.0.core.borrow_mut();
+            if core.density_cells.is_some() || core.density_loading || core.renderer.is_none() {
+                return;
+            }
+            let Some(bytes) = core.grid_bytes.clone() else {
+                return;
+            };
+            core.density_loading = true;
+            bytes
+        };
+        let handle = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            use crate::data::grid;
+            use crate::data::loader::breathe;
+            let mut times = [0.0f64; 3];
+            let result: Result<DensityCells, String> = async {
+                breathe().await;
+                let t = now_ms();
+                let raw = if bytes.starts_with(b"GMVG") { bytes.as_ref().clone() } else { grid::gunzip(&bytes)? };
+                times[0] = now_ms() - t;
+                breathe().await;
+                let t = now_ms();
+                let the_grid = grid::decode(&raw)?;
+                drop(raw);
+                times[1] = now_ms() - t;
+                breathe().await;
+                let t = now_ms();
+                let cells = DensityCells::build(&the_grid)?;
+                times[2] = now_ms() - t;
+                Ok(cells)
+            }
+            .await;
+            match result {
+                Ok(cells) => {
+                    let json = serde_json::json!({
+                        "density_cells_ms": { "expand": times[0].round(), "decode": times[1].round(), "build": times[2].round() },
+                        "cells_of_250_m": cells.place.len(),
+                        "year_ends": cells.n_years,
+                        "table_bytes": cells.counts.len() * 2,
+                        "wasm_memory_bytes": wasm_memory_bytes(),
+                    })
+                    .to_string();
+                    set_global("gmvDensity", &JsValue::from_str(&json));
+                    let note = format!(
+                        "density view: the grid's lives again: expand {:.0} ms, decode {:.0} ms; summed into {} cells of 250 m in {:.0} ms ({:.1} MB)",
+                        times[0],
+                        times[1],
+                        crate::i18n::group_digits(cells.place.len() as i64, ","),
+                        times[2],
+                        (cells.counts.len() * 2) as f64 / 1e6
+                    );
+                    // the levels reached at the end of the record's last year: the legend's list
+                    let mut last = Surface::new();
+                    last.set_time(&cells, BASE_T);
+                    let levels = level_index(last.max).map(|k| k + 1).unwrap_or(0);
+                    drop(last);
+                    let signals = {
+                        let mut core = handle.0.core.borrow_mut();
+                        core.density_cells = Some(cells);
+                        core.density_loading = false;
+                        core.density_t = None;
+                        core.signals
+                    };
+                    signals.density_levels.set(levels);
+                    handle.note(note);
+                }
+                Err(e) => {
+                    web_sys::console::error_1(&JsValue::from_str(&format!("the density view: {e}")));
+                    handle.0.core.borrow_mut().density_loading = false;
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ the roads and the names
+
+    /// Fetch `roads.json` (once): the roads' lines go to the graphics card,
+    /// the names and the place names are kept for the canvas of the names.
+    /// The page also asks for it when its method view is shown (the file
+    /// carries its own credits).
+    pub fn load_roads(&self) {
+        {
+            let mut core = self.0.core.borrow_mut();
+            if core.roads.is_some() {
+                return;
+            }
+            core.roads_requested = true;
+        }
+        let handle = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            use crate::data::loader::{breathe, fetch_bytes, ROADS};
+            let t0 = now_ms();
+            let bytes = match fetch_bytes(ROADS).await {
+                Ok(b) => b,
+                Err(e) => return web_sys::console::warn_1(&JsValue::from_str(&e)),
+            };
+            let fetch = now_ms() - t0;
+            breathe().await;
+            let t1 = now_ms();
+            let roads: Roads = match serde_json::from_slice(&bytes) {
+                Ok(r) => r,
+                Err(e) => return web_sys::console::warn_1(&JsValue::from_str(&format!("{ROADS}: {e}"))),
+            };
+            drop(bytes);
+            let data = LabelData::new(&roads);
+            let parse = now_ms() - t1;
+            breathe().await;
+            let t2 = now_ms();
+            let signals = {
+                let mut guard = handle.0.core.borrow_mut();
+                let core = &mut *guard;
+                if core.roads.is_some() {
+                    return;
+                }
+                if let Some(r) = &mut core.renderer {
+                    if let Err(e) = r.roads.set(&r.gl, &data) {
+                        web_sys::console::error_1(&JsValue::from_str(&e));
+                    }
+                }
+                core.roads = Some(data);
+                core.rank_places();
+                core.labels_cam = None;
+                core.signals
+            };
+            signals.credit.set(Some((roads.credit.roads.clone(), roads.credit.boroughs.clone())));
+            handle.note(format!(
+                "roads and names: fetch {fetch:.0} ms, parse and prepare {parse:.0} ms, upload {:.0} ms; {} roads, {} places",
+                now_ms() - t2,
+                roads.roads.len(),
+                roads.places.municipalities.len() + roads.places.boroughs.len()
+            ));
+            handle.schedule_labels();
+        });
+    }
+
+    /// Take the canvas of the names (it lies over the map and lets the
+    /// pointer through).
+    pub fn attach_labels(&self, canvas: HtmlCanvasElement) {
+        let ctx = canvas.get_context("2d").ok().flatten().and_then(|c| c.dyn_into::<web_sys::CanvasRenderingContext2d>().ok());
+        if let Some(ctx) = ctx {
+            let mut core = self.0.core.borrow_mut();
+            core.labels = Some((canvas, ctx));
+            core.labels_cam = None;
+        }
+        self.schedule_labels();
+    }
+
+    /// The names fade while the camera moves (one change of style, not one a frame).
+    fn hide_labels(&self) {
+        let mut core = self.0.core.borrow_mut();
+        if core.labels_hidden {
+            return;
+        }
+        core.labels_hidden = true;
+        if let Some((canvas, _)) = &core.labels {
+            let _ = web_sys::HtmlElement::style(canvas).set_property("opacity", "0");
+        }
+    }
+
+    /// Lay the names out a moment from now (again from the start if asked
+    /// again meanwhile).
+    pub fn schedule_labels(&self) {
+        let Some(w) = web_sys::window() else {
+            return;
+        };
+        if let Some(id) = self.0.labels_timer.take() {
+            w.clear_timeout_with_handle(id);
+        }
+        if let Some(cb) = self.0.labels_cb.borrow().as_ref() {
+            if let Ok(id) = w.set_timeout_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), LABELS_DELAY_MS) {
+                self.0.labels_timer.set(Some(id));
+            }
+        }
+    }
+
+    /// Lay the names out for the camera as it is, and draw them on their
+    /// canvas. Under the density view, under another tab and during a
+    /// measuring run the canvas is left empty.
+    fn layout_labels(&self) {
+        if self.0.core.borrow().playing_gesture() {
+            // a finger is still down, or a zoom step is running: wait for it
+            self.schedule_labels();
+            return;
+        }
+        let (signals, shown) = {
+            let mut guard = self.0.core.borrow_mut();
+            let core = &mut *guard;
+            let Some((canvas, ctx)) = &core.labels else {
+                return;
+            };
+            let (vp, cam) = (core.vp, core.cam);
+            let (pw, ph) = ((vp.w * vp.dpr).round() as u32, (vp.h * vp.dpr).round() as u32);
+            if canvas.width() != pw || canvas.height() != ph {
+                canvas.set_width(pw);
+                canvas.set_height(ph);
+            }
+            let _ = ctx.set_transform(vp.dpr, 0.0, 0.0, vp.dpr, 0.0, 0.0);
+            ctx.clear_rect(0.0, 0.0, vp.w, vp.h);
+            core.labels_cam = Some((cam, vp));
+            let t0 = now_ms();
+            let mut placed: Vec<labels::Label> = Vec::new();
+            let show = core.active && !core.density_tab && core.script.is_none() && core.renderer.is_some();
+            if let (true, Some(data)) = (show, &core.roads) {
+                // the free part of the canvas, and the panels that lie over it
+                let area = labels::Rect { x0: vp.inset_left as f32 + 2.0, y0: vp.inset_top as f32 + 2.0, x1: vp.w as f32 - 2.0, y1: (vp.h - vp.inset_bottom) as f32 - 2.0 };
+                let mut obstacles: Vec<labels::Rect> = Vec::new();
+                if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+                    let origin = canvas.get_bounding_client_rect();
+                    for selector in ["#gmv-header", "#gmv-legend", "#gmv-controls", "#gmv-markers", "#gmv-panel", "#gmv-tabs", "#gmv-credit", ".north", ".perf", ".loading"] {
+                        if let Ok(Some(e)) = document.query_selector(selector) {
+                            let r = e.get_bounding_client_rect();
+                            if r.width() > 0.0 && r.height() > 0.0 {
+                                obstacles.push(labels::Rect {
+                                    x0: (r.left() - origin.left()) as f32 - 3.0,
+                                    y0: (r.top() - origin.top()) as f32 - 3.0,
+                                    x1: (r.right() - origin.left()) as f32 + 3.0,
+                                    y1: (r.bottom() - origin.top()) as f32 + 3.0,
+                                });
+                            }
+                        }
+                    }
+                }
+                let widths = &mut core.label_widths;
+                let mut measure = |style: labels::Style, text: &str| -> f32 {
+                    let px = style.font_px(cam.scale);
+                    let key = (style, (px * 10.0) as u32, text.to_string());
+                    if let Some(w) = widths.get(&key) {
+                        return *w;
+                    }
+                    ctx.set_font(&label_font(style, px));
+                    let w = ctx.measure_text(text).map(|m| m.width()).unwrap_or(0.0) as f32;
+                    widths.insert(key, w);
+                    w
+                };
+                placed = labels::layout(data, &cam, &vp, &area, &obstacles, &mut measure);
+                ctx.set_text_align("center");
+                ctx.set_text_baseline("middle");
+                ctx.set_line_join("round");
+                for label in &placed {
+                    let px = label.style.font_px(cam.scale);
+                    ctx.set_font(&label_font(label.style, px));
+                    let (ink, halo, halo_px) = match label.style {
+                        labels::Style::Road => ("#3c3c3c", "rgba(255,255,255,0.92)", 3.0),
+                        labels::Style::Municipality => ("#2e2e2e", "rgba(255,255,255,0.88)", 3.2),
+                        labels::Style::Borough => ("#5a5a5a", "rgba(255,255,255,0.88)", 3.0),
+                    };
+                    ctx.set_fill_style_str(ink);
+                    ctx.set_stroke_style_str(halo);
+                    ctx.set_line_width(halo_px);
+                    // the halos of a name first, then its letters (a letter is never cut by its neighbour's halo)
+                    for pass in 0..2 {
+                        for run in &label.runs {
+                            ctx.save();
+                            let _ = ctx.translate(run.x as f64, run.y as f64);
+                            if run.angle != 0.0 {
+                                let _ = ctx.rotate(run.angle as f64);
+                            }
+                            if pass == 0 {
+                                let _ = ctx.stroke_text(&run.text, 0.0, 0.0);
+                            } else {
+                                let _ = ctx.fill_text(&run.text, 0.0, 0.0);
+                            }
+                            ctx.restore();
+                        }
+                    }
+                }
+            }
+            let ms = now_ms() - t0;
+            let _ = web_sys::HtmlElement::style(canvas).set_property("opacity", "1");
+            core.labels_hidden = false;
+            // for test drivers: what was laid out
+            let list: Vec<serde_json::Value> = placed
+                .iter()
+                .map(|l| {
+                    let style = match l.style {
+                        labels::Style::Road => "road",
+                        labels::Style::Municipality => "municipality",
+                        labels::Style::Borough => "borough",
+                    };
+                    serde_json::json!({
+                        "name": l.name, "style": style,
+                        "runs": l.runs.iter().map(|r| serde_json::json!([r.text, (r.x * 10.0).round() / 10.0, (r.y * 10.0).round() / 10.0, (r.angle.to_degrees() * 10.0).round() / 10.0])).collect::<Vec<_>>(),
+                        "discs": l.discs.iter().map(|d| serde_json::json!([(d.0 * 10.0).round() / 10.0, (d.1 * 10.0).round() / 10.0, (d.2 * 10.0).round() / 10.0])).collect::<Vec<_>>(),
+                        "world": [l.world.0.round(), l.world.1.round()],
+                    })
+                })
+                .collect();
+            core.label_layouts += 1;
+            set_global("gmvLabels", &JsValue::from_str(&serde_json::json!({ "scale": cam.scale, "layouts": core.label_layouts, "layout_ms": (ms * 100.0).round() / 100.0, "labels": list }).to_string()));
+            let roads_on = show && core.roads.is_some() && cam.scale < labels::ROADS_BELOW;
+            let boroughs_on = placed.iter().any(|l| l.style == labels::Style::Borough);
+            (core.signals, u8::from(roads_on) | (u8::from(boroughs_on) << 1))
+        };
+        if signals.roads_shown.get_untracked() != shown {
+            signals.roads_shown.set(shown);
+            // the line of credits appears, changes or goes: the names keep clear of it
+            self.schedule_labels();
+        }
+    }
+}
+
+/// The type of a name on the canvas of the names: the page's own fonts; the
+/// place names in small capitals so that they do not compete with the dots.
+fn label_font(style: labels::Style, px: f32) -> String {
+    const FAMILY: &str = "system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif";
+    match style {
+        labels::Style::Road => format!("500 {px}px {FAMILY}"),
+        labels::Style::Municipality => format!("small-caps 600 {px}px {FAMILY}"),
+        labels::Style::Borough => format!("small-caps 500 {px}px {FAMILY}"),
+    }
 }
 
 /// The classes' colours as the data file gives them.
@@ -2014,11 +2678,22 @@ pub fn MapCanvas() -> impl IntoView {
             state.map.with_value(|map| map.attach(canvas));
         }
     });
+    // the canvas of the road and place names, over the map: it lets the pointer through
+    let labels_ref = NodeRef::<leptos::html::Canvas>::new();
+    Effect::new(move |_| {
+        if let Some(canvas) = labels_ref.get() {
+            state.map.with_value(|map| map.attach_labels(canvas));
+        }
+    });
     view! {
         <canvas
             node_ref=canvas_ref
             class="map"
-            aria-label=move || state.lang.get().t().map_label
+            aria-label=move || {
+                let t = state.lang.get().t();
+                if state.tab.get() == Tab::Density { t.density_label } else { t.map_label }
+            }
         ></canvas>
+        <canvas node_ref=labels_ref class="labels" aria-hidden="true"></canvas>
     }
 }

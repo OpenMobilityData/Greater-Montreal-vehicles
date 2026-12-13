@@ -12,6 +12,8 @@ pub const OUTLINES_FINE: &str = "data/outlines_fine.json";
 pub const HIGHWAYS: &str = "data/highways.json";
 pub const MARKERS: &str = "data/markers.json";
 pub const GRID: &str = "data/grid.bin.gz";
+/// The main roads and the place names: fetched on zooming in.
+pub const ROADS: &str = "data/roads.json";
 /// The model after 2025: fetched only when its mode is switched on.
 pub const MODEL: &str = "data/model_2026_2066.bin.gz";
 

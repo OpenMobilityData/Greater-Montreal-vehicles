@@ -9,14 +9,17 @@
 //! default (`data/model.rs`, `map/dots.rs`); and the means to measure the
 //! frame rate.
 //!
-//! Three tabs (`components/tabs.rs`): the map; the charts (`charts.rs`,
+//! Four tabs (`components/tabs.rs`): the map; the density view, on the same
+//! canvas (`data/density.rs`, `map/density.rs`); the charts (`charts.rs`,
 //! `components/charts.rs`); the method view (`components/method.rs`). The
-//! map draws only while its tab is shown. Without WebGL 2 the Map tab shows
-//! the plain map of the municipalities (`components/fallback.rs`).
+//! canvas draws only while the Map or the Density tab is shown. Without
+//! WebGL 2 the Map tab shows the plain map of the municipalities
+//! (`components/fallback.rs`), and there is no density view.
 //!
-//! Places kept for later phases, not built here: the density view (a fourth
-//! tab), road and place names, the French interface (`i18n.rs`, the table
-//! `FR`).
+//! On zooming in, the Map tab shows the main roads and, on a canvas of their
+//! own, road and place names (`map/roads.rs`, `map/labels.rs`).
+//!
+//! Kept for a later phase: the French interface (`i18n.rs`, the table `FR`).
 
 pub mod charts;
 pub mod components;
@@ -37,7 +40,7 @@ use components::charts::ChartsView;
 use components::controls::Controls;
 use components::fallback::FallbackMap;
 use components::header::Header;
-use components::legend::{Legend, NorthArrow};
+use components::legend::{Credits, DensityLegend, Legend, NorthArrow};
 use components::markers::MarkersPanel;
 use components::method::MethodView;
 use components::panel::SelectionPanel;
@@ -259,7 +262,11 @@ fn LoadingIndicator() -> impl IntoView {
 #[component]
 pub fn App() -> impl IntoView {
     let params = Params::from_location();
-    let fragment = Fragment::from_location();
+    let mut fragment = Fragment::from_location();
+    if params.test == Some(state::Test::Density) {
+        // the measuring run of the density view runs on its tab
+        fragment.tab = Tab::Density;
+    }
     let lang = RwSignal::new(fragment.lang.unwrap_or_else(Lang::from_browser));
     // the model after 2025 asked for by the address (or by its measuring
     // run): it waits at the end of 2025 until its file is loaded
@@ -275,6 +282,9 @@ pub fn App() -> impl IntoView {
         model: RwSignal::new(if model_wanted { ModelStatus::Loading } else { ModelStatus::Off }),
         markers_shown: RwSignal::new(0),
         tab: RwSignal::new(fragment.tab),
+        credit: RwSignal::new(None),
+        roads_shown: RwSignal::new(0),
+        density_levels: RwSignal::new(0),
     };
     let show_perf = params.fps || params.test.is_some();
     let seed = params.seed.unwrap_or_else(fresh_seed);
@@ -295,6 +305,9 @@ pub fn App() -> impl IntoView {
         selection: signals.selection,
         model: signals.model,
         tab: signals.tab,
+        credit: signals.credit,
+        roads_shown: signals.roads_shown,
+        density_levels: signals.density_levels,
         method_section: RwSignal::new(None),
         plain_map: RwSignal::new(None),
         narrow: RwSignal::new(window_is_narrow()),
@@ -333,13 +346,17 @@ pub fn App() -> impl IntoView {
         if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
             return;
         }
-        // the keys of the map act only while the map is shown
-        if state.tab.get_untracked() != Tab::Map {
+        // the keys of the map act only while the canvas is shown (the map, or the density view)
+        let tab = state.tab.get_untracked();
+        if !tab.on_canvas() {
             return;
         }
+        // in the years of the model the density view stays at the end of 2025: its years do not move
+        let frozen = tab == Tab::Density && state.model.get_untracked().switched_on();
         let tag = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).map(|e| e.tag_name().to_uppercase()).unwrap_or_default();
         // a focused slider or button handles its own keys
         match (ev.key().as_str(), tag.as_str()) {
+            ("ArrowLeft" | "ArrowRight" | " ", _) if frozen => {}
             ("ArrowLeft", tag) if tag != "INPUT" => {
                 ev.prevent_default();
                 state.map.with_value(|map| map.step_year(-1));
@@ -393,19 +410,25 @@ pub fn App() -> impl IntoView {
             state.map.with_value(|map| map.set_reload(Rc::new(move || load_map(state))));
         } else {
             // no WebGL 2: the plain map of the municipalities, with a note;
-            // the header, the slider, the charts and the method view work
+            // the header, the slider, the charts and the method view work;
+            // there is no density view (its tab is not offered)
             state.webgl.set(false);
+            if state.tab.get_untracked() == Tab::Density {
+                set_tab(state, Tab::Map);
+            }
             load_fallback(state);
         }
     });
 
-    let on_map = move || state.tab.get() == Tab::Map;
+    // the Map and the Density tabs show the canvas and its panels
+    let on_map = move || state.tab.get().on_canvas();
+    let density = move || state.tab.get() == Tab::Density;
     view! {
         <main class="app" class:no-webgl=move || !state.webgl.get() data-tab=move || state.tab.get().code()>
             // the map and its panels stay in the page under the other tabs
             // (the graphics card keeps the dots); they are hidden, and the
             // map draws no frame meanwhile
-            <div class="map-view" class:away=move || !on_map() aria-hidden=move || if on_map() { "false" } else { "true" }>
+            <div class="map-view" class:away=move || !on_map() class:density=density aria-hidden=move || if on_map() { "false" } else { "true" }>
                 <MapCanvas />
                 <Show when=move || !state.webgl.get()>
                     <FallbackMap />
@@ -413,9 +436,15 @@ pub fn App() -> impl IntoView {
                 <Header />
                 <NorthArrow />
                 <MarkersPanel />
-                <SelectionPanel />
+                // the density view has no read-out and no selection
+                <Show when=move || !density()>
+                    <SelectionPanel />
+                    <Credits />
+                </Show>
                 <div class="bottom">
-                    <Legend />
+                    <Show when=move || !density() fallback=|| view! { <DensityLegend /> }>
+                        <Legend />
+                    </Show>
                     <Controls />
                 </div>
                 <LoadingIndicator />
@@ -430,7 +459,7 @@ pub fn App() -> impl IntoView {
                         {move || match state.tab.get() {
                             Tab::Charts => view! { <ChartsView /> }.into_any(),
                             Tab::Method => view! { <MethodView /> }.into_any(),
-                            Tab::Map => ().into_any(),
+                            Tab::Map | Tab::Density => ().into_any(),
                         }}
                     </div>
                 </div>

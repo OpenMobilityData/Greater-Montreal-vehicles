@@ -5,20 +5,31 @@
 //! With the model after 2025 switched on: the number of dots in the model's
 //! picture at that year end, and the model's fixed line in place of the
 //! status line, exactly as `values.json` gives them.
+//!
+//! On the Density tab the model is not shown: with it switched on the
+//! density view stays at the end of the record's last year, and the header
+//! shows that year end with its number and its status line.
 
 use leptos::prelude::*;
 
 use crate::i18n::group_digits;
-use crate::state::{AppState, ModelStatus};
+use crate::state::{AppState, ModelStatus, Tab, LAST_YEAR};
 
 #[component]
 pub fn Header() -> impl IntoView {
     let state = expect_context::<AppState>();
     let t = move || state.lang.get().t();
+    // the density view in the years of the model: the end of the record's last year
+    let frozen = move || state.tab.get() == Tab::Density && state.model.get().switched_on();
+    let in_model = move || state.model.get().switched_on() && !frozen();
+    let year = move || if frozen() { LAST_YEAR } else { state.year.get() };
     let count = move || {
         let Some(v) = state.values.get() else {
             return String::new();
         };
+        if frozen() {
+            return v.total(LAST_YEAR).map(|n| group_digits(n, t().thousands)).unwrap_or_default();
+        }
         let n = match state.model.get() {
             ModelStatus::On => v.model_remaining(state.year.get()),
             // the model's picture is not on screen yet: no number of it
@@ -32,7 +43,7 @@ pub fn Header() -> impl IntoView {
             .values
             .get()
             .map(|v| {
-                if state.model.get().switched_on() {
+                if in_model() {
                     format!("{} · {}", t().model_count_label, v.model_after_2025.territory)
                 } else {
                     format!("{} · {}", v.by_year.what_short, v.territories.all82)
@@ -45,10 +56,10 @@ pub fn Header() -> impl IntoView {
             .values
             .get()
             .and_then(|v| {
-                if state.model.get().switched_on() {
+                if in_model() {
                     Some(v.model_after_2025.fixed_line.clone())
                 } else {
-                    v.status_line(state.year.get()).map(str::to_string)
+                    v.status_line(year()).map(str::to_string)
                 }
             })
             .unwrap_or_default()
@@ -59,7 +70,7 @@ pub fn Header() -> impl IntoView {
         state.map.with_value(|map| map.write_address());
     };
     view! {
-        <header id="gmv-header" class="panel header" class:in-model=move || state.model.get().switched_on()>
+        <header id="gmv-header" class="panel header" class:in-model=in_model>
             <div class="title-row">
                 <h1>{move || t().title}</h1>
                 <button class="lang" type="button" on:click=switch_language title=move || t().switch_language aria-label=move || t().switch_language>
@@ -70,7 +81,7 @@ pub fn Header() -> impl IntoView {
                 <p class="year">
                     <span class="end-of">{move || t().end_of}</span>
                     " "
-                    <span class="year-number">{move || state.year.get()}</span>
+                    <span class="year-number">{year}</span>
                 </p>
                 <p class="count">{count}</p>
             </div>

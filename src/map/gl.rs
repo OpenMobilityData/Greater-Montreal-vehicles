@@ -7,8 +7,10 @@ use web_sys::{HtmlCanvasElement, WebGl2RenderingContext, WebGlBuffer, WebGlProgr
 
 use super::basemap::{Basemap, LineBuilder, LineProgram, LineSet, FINE_BELOW_M_PER_PX};
 use super::camera::{Bounds, Camera, Viewport};
+use super::density::{sin_elevation, DensityLayer};
 use super::dots::{dot_style, DotsLayer, ModelDraw};
 use super::highways::HighwaysLayer;
+use super::roads::RoadsLayer;
 use super::select::Segment;
 
 pub type Gl = WebGl2RenderingContext;
@@ -190,6 +192,10 @@ pub struct Renderer {
     lines: LineProgram,
     pub basemap: Basemap,
     pub highways: HighwaysLayer,
+    /// The main roads of the close zoom (empty until `roads.json` is loaded).
+    pub roads: RoadsLayer,
+    /// The density view (made when its tab is first shown).
+    pub density: Option<DensityLayer>,
     pub dots: Option<DotsLayer>,
     /// The colours of the three fuel classes (the first is also the single
     /// colour of the years without classes).
@@ -206,7 +212,7 @@ impl Renderer {
         let lines = LineProgram::new(&gl)?;
         let basemap = Basemap::new(&gl)?;
         let highways = HighwaysLayer::new();
-        Ok(Renderer { gl, lines, basemap, highways, dots: None, class_colours: super::dots::CLASS_COLOURS, highlight: Highlight::default() })
+        Ok(Renderer { gl, lines, basemap, highways, roads: RoadsLayer::default(), density: None, dots: None, class_colours: super::dots::CLASS_COLOURS, highlight: Highlight::default() })
     }
 
     /// The name of the graphics card as the browser gives it (for reports).
@@ -245,6 +251,7 @@ impl Renderer {
         gl.enable(Gl::BLEND);
         self.lines.begin(gl, centre, k, half_px, f.t as f32);
         self.basemap.draw_lines(gl, &self.lines, f.cam.scale, mix(LAND_EDGE_PX) as f32, mix(OUTLINE_PX) as f32);
+        self.roads.draw(gl, &self.lines, f.cam.scale, f.vp.dpr);
         self.highways.draw(gl, &self.lines, (HIGHWAY_PX * thin * f.vp.dpr) as f32);
         if let (Marked::Piece, Some(piece)) = (f.marked, &self.highlight.piece) {
             self.lines.draw(gl, piece, HIGHWAY, (SELECTED_HIGHWAY_PX * f.vp.dpr) as f32);
@@ -273,5 +280,35 @@ impl Renderer {
         }
         gl.bind_vertex_array(None);
         stats
+    }
+
+    /// Draw one frame of the density view: the ground (the base map and the
+    /// autoroutes of the time shown, with the vertical scale shortened by the
+    /// angle of view), then the terraces. `top_level` is the highest level
+    /// the surface on the graphics card reaches, in vehicles per km².
+    pub fn draw_density(&mut self, f: &Frame, top_level: f64) {
+        let gl = &self.gl;
+        let (w, h) = ((f.vp.w * f.vp.dpr).round() as i32, (f.vp.h * f.vp.dpr).round() as i32);
+        gl.viewport(0, 0, w, h);
+        gl.clear_color(OUTSIDE[0], OUTSIDE[1], OUTSIDE[2], 1.0);
+        gl.clear_stencil(0);
+        gl.stencil_mask(0xFF);
+        gl.clear(Gl::COLOR_BUFFER_BIT | Gl::STENCIL_BUFFER_BIT);
+        let (centre, mut k) = view_uniforms(&f.cam, &f.vp);
+        k[1] *= sin_elevation() as f32;
+        let half_px = [w as f32 / 2.0, h as f32 / 2.0];
+        let wideness = super::dots::wideness(f.cam.scale, f.wide_scale);
+        let thin = (f.wide_scale / f.cam.scale).clamp(MIN_LINE_FACTOR, 1.0);
+        let mix = |pair: (f64, f64)| (pair.1 + (pair.0 - pair.1) * wideness) * thin * f.vp.dpr;
+        gl.disable(Gl::BLEND);
+        self.basemap.draw_fills(gl, f.cam.scale, centre, k);
+        gl.enable(Gl::BLEND);
+        self.lines.begin(gl, centre, k, half_px, f.t as f32);
+        self.basemap.draw_lines(gl, &self.lines, f.cam.scale, mix(LAND_EDGE_PX) as f32, mix(OUTLINE_PX) as f32);
+        self.highways.draw(gl, &self.lines, (HIGHWAY_PX * thin * f.vp.dpr) as f32);
+        if let Some(density) = &self.density {
+            density.draw(gl, &f.cam, &f.vp, top_level);
+        }
+        gl.bind_vertex_array(None);
     }
 }

@@ -2,7 +2,7 @@
 //! address (`?seed=`, `?fps=1`, `?test=`) and the view kept in its fragment
 //! (`#y=1958&x=297822,5041878&z=1.77&lang=en&sel=66023`; with the model after
 //! 2025 switched on, `#y=2047&m=1`; on another tab than the map,
-//! `&tab=charts` or `&tab=method`).
+//! `&tab=density`, `&tab=charts` or `&tab=method`).
 
 use std::sync::Arc;
 
@@ -19,23 +19,30 @@ pub const LAST_YEAR: i32 = 2025;
 /// model after 2025 comes from the data file; the map keeps to it).
 const MAX_ADDRESS_YEAR: i32 = 2200;
 
-/// The tabs of the page. (A fourth, the density view, is to come: `ALL`
-/// and `code` are the places to add it.)
+/// The tabs of the page. The Map and the Density tabs share the canvas, the
+/// camera, the year, play and the switch of the model after 2025.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
     Map,
+    Density,
     Charts,
     Method,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Map, Tab::Charts, Tab::Method];
+    pub const ALL: [Tab; 4] = [Tab::Map, Tab::Density, Tab::Charts, Tab::Method];
+
+    /// The tab shows the canvas (the map of dots, or the density view).
+    pub fn on_canvas(self) -> bool {
+        matches!(self, Tab::Map | Tab::Density)
+    }
 
     /// The tab's name in the address (`tab=`); the map has none.
     pub fn code(self) -> &'static str {
         match self {
             Tab::Map => "map",
+            Tab::Density => "density",
             Tab::Charts => "charts",
             Tab::Method => "method",
         }
@@ -48,6 +55,7 @@ impl Tab {
     pub fn label(self, t: &crate::i18n::T) -> &'static str {
         match self {
             Tab::Map => t.tab_map,
+            Tab::Density => t.tab_density,
             Tab::Charts => t.tab_charts,
             Tab::Method => t.tab_method,
         }
@@ -106,6 +114,9 @@ pub enum Test {
     /// With the model after 2025 switched on: T from 2026 to 2067 and back,
     /// over 10 seconds.
     Model,
+    /// On the Density tab: T from 1899 to 2026 and back over 10 seconds,
+    /// then the zoom run's zoom and pan over 10 more.
+    Density,
 }
 
 /// The options of the address's query.
@@ -115,7 +126,7 @@ pub struct Params {
     pub seed: Option<u64>,
     /// `?fps=1`: the overlay of frame times and counts.
     pub fps: bool,
-    /// `?test=sweep`, `?test=zoom` or `?test=model`.
+    /// `?test=sweep`, `?test=zoom`, `?test=model` or `?test=density`.
     pub test: Option<Test>,
 }
 
@@ -131,6 +142,7 @@ impl Params {
                         "sweep" => Some(Test::Sweep),
                         "zoom" => Some(Test::Zoom),
                         "model" => Some(Test::Model),
+                        "density" => Some(Test::Density),
                         _ => None,
                     }
                 }
@@ -263,6 +275,14 @@ pub struct AppState {
     pub model: RwSignal<ModelStatus>,
     /// The tab shown.
     pub tab: RwSignal<Tab>,
+    /// The credits of `roads.json` (roads, boroughs), once it is loaded.
+    pub credit: RwSignal<Option<(String, String)>>,
+    /// What of `roads.json` is on the map now: bit 0 the roads or their
+    /// names, bit 1 names of boroughs.
+    pub roads_shown: RwSignal<u8>,
+    /// The number of levels the density view reaches at the end of the
+    /// record's last year (0 until its cells are built): its legend.
+    pub density_levels: RwSignal<usize>,
     /// The section of the method view to bring into view (its identifier),
     /// with a number that changes at each request.
     pub method_section: RwSignal<Option<(&'static str, u32)>>,
@@ -295,6 +315,7 @@ mod tests {
         assert_eq!(Params::parse("?test=sweep").test, Some(Test::Sweep));
         assert_eq!(Params::parse("?test=zoom&seed=7").test, Some(Test::Zoom));
         assert_eq!(Params::parse("?test=model").test, Some(Test::Model));
+        assert_eq!(Params::parse("?test=density").test, Some(Test::Density));
         assert_eq!(Params::parse(""), Params::default());
     }
 
@@ -327,6 +348,8 @@ mod tests {
         assert_eq!(f.format(), "#y=2016&lang=en&sel=66092&tab=charts");
         assert_eq!(Fragment::parse("#tab=method").tab, Tab::Method);
         assert_eq!(Fragment::parse("#tab=map").format(), "#");
-        assert_eq!(Fragment::parse("#tab=density").tab, Tab::Map);
+        assert_eq!(Fragment::parse("#tab=density").tab, Tab::Density);
+        assert_eq!(Fragment::parse("#y=1990&tab=density").format(), "#y=1990&tab=density");
+        assert_eq!(Fragment::parse("#tab=nothing").tab, Tab::Map);
     }
 }

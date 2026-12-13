@@ -476,6 +476,20 @@ impl Basemap {
         self.fine.is_some()
     }
 
+    pub fn has_coarse(&self) -> bool {
+        self.coarse.is_some()
+    }
+
+    /// The land of the 82 in white and everything else in black, from the
+    /// coarse level: the land, then the water over it through the stencil,
+    /// as in `draw_fills`. For the density view's land texture: the target
+    /// must have a stencil buffer, cleared.
+    pub fn draw_land_mask(&self, gl: &Gl, centre: [f32; 2], k: [f32; 2]) {
+        if let Some(level) = &self.coarse {
+            self.fill_level(gl, level, centre, k, [1.0, 1.0, 1.0], [0.0, 0.0, 0.0]);
+        }
+    }
+
     /// Put a finished level on the graphics card.
     pub fn install(&mut self, gl: &Gl, builder: LevelBuilder) -> Result<(), String> {
         let level = Level {
@@ -513,10 +527,14 @@ impl Basemap {
         let Some(level) = self.level(scale) else {
             return;
         };
+        self.fill_level(gl, level, centre, k, LAND, WATER);
+    }
+
+    fn fill_level(&self, gl: &Gl, level: &Level, centre: [f32; 2], k: [f32; 2], land: [f32; 3], water: [f32; 3]) {
         gl.use_program(Some(&self.program));
         gl.uniform2f(self.u_centre.as_ref(), centre[0], centre[1]);
         gl.uniform2f(self.u_k.as_ref(), k[0], k[1]);
-        gl.uniform3f(self.u_colour.as_ref(), LAND[0], LAND[1], LAND[2]);
+        gl.uniform3f(self.u_colour.as_ref(), land[0], land[1], land[2]);
         level.land.draw(gl);
 
         gl.enable(Gl::STENCIL_TEST);
@@ -530,7 +548,7 @@ impl Basemap {
         gl.stencil_op(Gl::KEEP, Gl::KEEP, Gl::ZERO);
         gl.uniform2f(self.u_centre.as_ref(), 0.0, 0.0);
         gl.uniform2f(self.u_k.as_ref(), 1.0, 1.0);
-        gl.uniform3f(self.u_colour.as_ref(), WATER[0], WATER[1], WATER[2]);
+        gl.uniform3f(self.u_colour.as_ref(), water[0], water[1], water[2]);
         self.cover.draw(gl);
         gl.disable(Gl::STENCIL_TEST);
     }

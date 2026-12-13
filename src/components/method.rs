@@ -34,7 +34,7 @@ const PAGE_ISLAND: &str = "video-cars-in-montreal-1899-2025";
 
 /// The identifiers of the sections (a link from the map's panel or from a
 /// chart opens the view at one of them).
-pub const SECTIONS: [&str; 10] = ["map", "status", "dots", "fuel", "model", "autoroutes", "markers", "sources", "limits", "signature"];
+pub const SECTIONS: [&str; 11] = ["map", "status", "dots", "density", "fuel", "model", "autoroutes", "markers", "sources", "limits", "signature"];
 
 fn esc(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -90,7 +90,7 @@ pub fn pieces_by_status(highways: &Highways) -> Vec<(String, usize)> {
 }
 
 /// The method view as HTML.
-pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, markers: Option<&Markers>, lang: crate::i18n::Lang) -> String {
+pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, markers: Option<&Markers>, credit: Option<&(String, String)>, lang: crate::i18n::Lang) -> String {
     let m = &t.m;
     let mut h = String::with_capacity(24 * 1024);
     let _ = write!(h, "<p class=\"method-intro\">{}</p>", esc(m.intro));
@@ -142,6 +142,15 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
     paragraphs(&mut h, &m.dots);
     paragraphs(&mut h, &[m.dots_not_on_land]);
     close_section(&mut h, t, Pages::All);
+
+    // ---- the density view: its two fixed lines, and the sentence on the cut at the water
+    open_section(&mut h, "density", m.density_h);
+    h.push_str("<ul class=\"method-list\">");
+    for text in [t.density_line_1, t.density_line_2, m.density_cut] {
+        let _ = write!(h, "<li>{}</li>", esc(text));
+    }
+    h.push_str("</ul>");
+    close_section(&mut h, t, Pages::Region);
 
     // ---- the fuel classes
     open_section(&mut h, "fuel", m.fuel_h);
@@ -218,6 +227,11 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
     for (source, terms) in &m.sources {
         let _ = write!(h, "<tr><td>{}</td><td>{}</td></tr>", esc(source), esc(terms));
     }
+    // the credits the file of the roads and of the place names carries, once it is loaded
+    if let Some((roads, boroughs)) = credit {
+        let _ = write!(h, "<tr class=\"credit\"><td>{}</td><td>{}</td></tr>", esc(m.src_road_names), esc(roads));
+        let _ = write!(h, "<tr class=\"credit\"><td>{}</td><td>{}</td></tr>", esc(m.src_borough_names), esc(boroughs));
+    }
     h.push_str("</tbody></table>");
     if let Some(v) = values {
         let _ = write!(h, "<h3>{}</h3><p>{}. {}</p>", esc(m.tables_h), esc(&v.source_repository), esc(m.tables_own));
@@ -271,8 +285,10 @@ pub fn MethodView() -> impl IntoView {
     let state = expect_context::<AppState>();
     let html = move || {
         let lang = state.lang.get();
-        method_html(lang.t(), state.values.get().as_deref(), state.highways.get().as_deref(), state.markers.get().as_deref(), lang)
+        method_html(lang.t(), state.values.get().as_deref(), state.highways.get().as_deref(), state.markers.get().as_deref(), state.credit.get().as_ref(), lang)
     };
+    // the credits of the roads and of the place names are read in their file
+    state.map.with_value(|map| map.load_roads());
     // a link from the map's panel or from a chart: bring its section into view
     Effect::new(move |_| {
         let Some((section, _)) = state.method_section.get() else {
@@ -315,7 +331,15 @@ mod tests {
         assert_eq!(pieces.iter().map(|(_, n)| n).sum::<usize>(), hw.pieces.len());
         assert_eq!(pieces.len(), 5);
         println!("autoroutes: {} pieces: {}; realigned: {}", hw.pieces.len(), pieces.iter().map(|(st, n)| format!("« {st} » {n}")).collect::<Vec<_>>().join("; "), hw.pieces.iter().filter(|p| p.flag.is_some()).count());
-        let html = method_html(&EN, Some(&v), Some(&hw), Some(&mk), Lang::En);
+        let roads: crate::data::types::Roads = data("roads.json");
+        let credit = (roads.credit.roads.clone(), roads.credit.boroughs.clone());
+        let html = method_html(&EN, Some(&v), Some(&hw), Some(&mk), Some(&credit), Lang::En);
+        // the density view: its two lines and the sentence on the cut, word for word; the credits of the file
+        assert!(html.contains("vehicles by the address of registration: not traffic, not parked cars"));
+        assert!(html.contains("a model below the municipality; before 2011 the placement is modelled from building age"));
+        assert!(html.contains("the smoothed surface is cut at the water: 3 to 5 % of it falls on water or outside the 82 and is not shown"));
+        assert!(html.contains(&esc(&credit.0)) && html.contains(&esc(&credit.1)));
+        assert!(!method_html(&EN, Some(&v), Some(&hw), Some(&mk), None, Lang::En).contains(&esc(&credit.0)));
         for id in SECTIONS {
             assert!(html.contains(&format!("id=\"m-{id}\"")), "{id}");
         }
@@ -333,7 +357,7 @@ mod tests {
         // the three method pages, and no other address
         assert_eq!(html.matches("href=\"").count(), html.matches(&format!("href=\"{PAGES_BASE}video-cars-in-")).count());
         // without the files the view still has its sentences
-        let bare = method_html(&EN, None, None, None, Lang::En);
+        let bare = method_html(&EN, None, None, None, None, Lang::En);
         assert!(bare.contains(EN.m.dots_not_on_land) && !bare.contains("<table class=\"method-table paths\""));
         println!("method view: {} characters of HTML; version stamp {BUILD_STAMP}", html.len());
     }

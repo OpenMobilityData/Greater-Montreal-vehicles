@@ -465,6 +465,58 @@ impl Marker {
     }
 }
 
+// ---------------------------------------------------------------- roads.json
+
+/// The main roads with their names, and the place names, for the close zoom
+/// (`prep/FORMAT.md`, section 5).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Roads {
+    /// The credits to show wherever the roads, their names or the borough
+    /// names are drawn.
+    pub credit: RoadsCredit,
+    /// By class (trunk, primary, secondary, tertiary), the longest first.
+    pub roads: Vec<Road>,
+    pub places: Places,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RoadsCredit {
+    pub roads: String,
+    pub boroughs: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Road {
+    /// OpenStreetMap's name, unchanged; empty for a way without one.
+    pub name: String,
+    pub class: String,
+    pub length_m: u32,
+    pub lines: Vec<Vec<i32>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Places {
+    pub municipalities: Vec<PlaceMunicipality>,
+    pub boroughs: Vec<PlaceBorough>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlaceMunicipality {
+    pub code: String,
+    pub name: String,
+    pub point: [i32; 2],
+}
+
+/// A borough of the City of Montréal: `name` is the usual spelling (an en
+/// dash between the parts of a compound name), `name_source` the City
+/// file's own.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlaceBorough {
+    pub name: String,
+    pub name_source: String,
+    pub point: [i32; 2],
+}
+
 /// Decode a delta-encoded line or ring into points (metres of EPSG:32188).
 pub fn decode_points(deltas: &[i32]) -> Vec<(f64, f64)> {
     let mut out = Vec::with_capacity(deltas.len() / 2);
