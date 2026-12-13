@@ -6,6 +6,7 @@ The files of `static/data/` are generated; they are never edited by hand. Their 
 Python 3 with pandas, numpy, shapely (2.1 or later, for the coverage functions), geopandas, pyarrow and matplotlib.
 No program downloads anything, and none has a built-in path outside this repository: every outside input is an
 argument. Replace the placeholders in capitals below with your own paths.
+`prep_roads.py` and its test also use pyogrio (GDAL with its OpenStreetMap driver), pyproj and scipy.
 
 ## Inputs: which are public
 
@@ -18,6 +19,8 @@ argument. Replace the placeholders in capitals below with your own paths.
 | `MUNICIPALITIES` | GeoParquet of the 82 municipal polygons (EPSG:32188; columns `muni_code`, `muni_name`, `part`, `geometry`) | not in a repository; made from a public file: Statistics Canada, 2021 Census boundary files, census subdivisions (digital boundary file `lcsd000a21a_e`), the 82 kept by code |
 | `WATER_LARGE` | GeoParquet of OpenStreetMap water bodies of 20,000 m² or more around the 82 (EPSG:32188) | not in a repository; derived from OpenStreetMap (ODbL), Geofabrik's Québec extract of November 11, 2026 |
 | `WATER_ALL` | GeoParquet of every OpenStreetMap water polygon around the 82 (EPSG:32188) | the same |
+| `OSM_EXTRACT` | an OpenStreetMap extract that covers the 82, in the `.osm.pbf` format (its `lines` layer is read in the box of the 82) | public, not in a repository: © OpenStreetMap contributors, ODbL; the file used is Geofabrik's Québec extract of November 11, 2026 |
+| `BOROUGHS` | the Ville de Montréal's file « Limites administratives de l'agglomération de Montréal », GeoJSON (fields `NOM` and `TYPE`; 34 rows, 19 of them of type « Arrondissement ») | public, not in a repository: Ville de Montréal open data, CC BY 4.0 |
 
 ## The programs
 
@@ -26,6 +29,7 @@ python prep/prep_values.py   --qvr QVR
 python prep/prep_markers.py
 python prep/prep_highways.py --geometry HIGHWAY_LINES
 python prep/prep_outlines.py --municipalities MUNICIPALITIES --water-coarse WATER_LARGE --water-fine WATER_ALL
+python prep/prep_roads.py    --osm OSM_EXTRACT --boroughs BOROUGHS
 ```
 
 | Program | Writes | What it does |
@@ -35,9 +39,14 @@ python prep/prep_outlines.py --municipalities MUNICIPALITIES --water-coarse WATE
 | `prep_highways.py` | `static/data/highways.json` | the 98 pieces with their texts from the public table (`--table`, by default `prep/sources/highway_sections_public.csv`), the flag of the 11 pieces on realigned structures, and their lines simplified (3 m), in whole metres, delta-encoded |
 | `prep_outlines.py` | `static/data/outlines.json`, `static/data/outlines_fine.json` | the 82 municipal outlines, their union, the outside and the water, at 25 m (first load) and at 5 m (zoomed in). The municipalities and the outside are simplified together as one coverage (`shapely.coverage_simplify`), so neighbours keep one shared border. |
 | `check_image.py --out PICTURE.png` | a picture | the outlines, the water and the autoroutes by decade, decoded from the JSON files alone, for checking by eye |
+| `prep_roads.py` | `static/data/roads.json` | for the close zoom: the main roads inside the 82 with their names (OpenStreetMap ways tagged trunk, primary, secondary or tertiary; the autoroutes of `highways.json` are not repeated; ways of the same name and class that touch are one road; lines simplified at 3 m, in whole metres, delta-encoded; sorted by class, the longest first), and a label point for each of the 82 municipalities and of Montréal's 19 boroughs. It runs after `prep_outlines.py` and `prep_highways.py`, whose files it reads. |
+| `prep_roads.py --check-image PICTURE.png` | a picture | the roads by class over the 82, and a close view 3.4 km wide with the road names along the lines and the borough names, decoded from `roads.json` and `outlines.json` alone (`--close-centre X Y`, `--close-width`) |
 
 Options: `--out` (or `--out-dir`) on every program; `--table`, `--tolerance` (`prep_highways.py`); `--coarse-tolerance`,
 `--fine-tolerance`, `--margin-km` (`prep_outlines.py`); `--note-en`, `--note-fr` (`prep_markers.py`).
+`prep_roads.py`: `--data-dir`, `--out`, `--tolerance`, `--near` and `--max-angle` (the trunk ways that run along an
+autoroute line), `--join-m` (take ways of one name and class this near each other as touching; 0 by default: they
+must touch), `--min-tertiary-m` (leave out shorter tertiary roads; 0 by default: none).
 
 ## The tests
 
@@ -49,6 +58,7 @@ python prep/tests/test_values.py   --qvr QVR
 python prep/tests/test_markers.py
 python prep/tests/test_highways.py
 python prep/tests/test_outlines.py --municipalities MUNICIPALITIES
+python prep/tests/test_roads.py    --osm OSM_EXTRACT --boroughs BOROUGHS
 ```
 
 | Test | What it checks |
@@ -57,6 +67,7 @@ python prep/tests/test_outlines.py --municipalities MUNICIPALITIES
 | `test_markers.py` | the 39 markers against the two tables of `prep/sources/`; 33 historical and 6 autoroute markers |
 | `test_highways.py` (T4) | no piece has a year other than its row's in the public table; texts and flag equal the table; the five statuses; three public wordings; no reader's code (P, R, D or H and one or two digits; piece ids and section ids are told apart) and none of four working words in any text of `highways.json` or of the public table; the network's length at the end of 1960, 1970, 1980, 1990, 2000, 2010 and 2025, and in all, within 1 % of the check values; every line decodes |
 | `test_outlines.py` | 82 municipalities, 16, 1 and 65 by part; each area within 3 % (coarse) or 1 % (fine) of the original; no overlap between neighbours above 1 m²; no gap (the 82 and the outside fill the frame to within 1 m²); the territory is the union of the 82; sizes under the limits |
+| `test_roads.py` | every line decodes inside the frame; the four classes and the order; counts and km by class; `length_m` against the lines drawn; no road outside the 82 by more than the tolerance and the rounding; no trunk road along an autoroute line of `highways.json`; 82 municipal label points, each inside its own polygon and out of the water; 19 boroughs, each point inside the municipality of Montréal's polygon; ten road names found by name, and two at a known crossing; no absolute path. With `--osm`: every road name is the `name` tag of a way of the same class in the extract. With `--boroughs`: the 19 names are the City file's, and each point is inside its borough. Without them those two checks print `NOT RUN`. |
 
 ## Words used
 

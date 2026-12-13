@@ -263,3 +263,79 @@ The two files have the same structure, the same frame and the same municipalitie
   close views only, `#f4ecdc` hatched with `#d8c9a6`.
 - Tolerances: coarse 25 m, fine 5 m. In the coarse file the water is the bodies of 20,000 m² or more (the rule of
   the video's land); in the fine file, every water polygon.
+
+## 5. `roads.json` (from `prep_roads.py`): main roads with their names, and place names, for the close zoom
+
+A sixth JSON file, with the conventions of section 0 (compact, one object, `format`, `signature`; EPSG:32188 in
+whole metres, `y` to the north; delta-encoded lines). It is meant to be loaded on zooming in. 420,947 bytes;
+136,784 gzip-compressed.
+
+```
+{ "format": "greater-montreal-vehicles/roads/1", "signature", "what",
+  "credit": { "roads":    "map data © OpenStreetMap contributors (ODbL)",
+              "boroughs": "Ville de Montréal, Limites administratives de l'agglomération de Montréal (CC BY 4.0)" },
+  "crs": "EPSG:32188", "units": "metre",
+  "frame": [xmin, ymin, xmax, ymax],                     the frame of outlines.json
+  "simplification": { "rule": "Douglas–Peucker", "tolerance_m": 3.0, "rounding": "whole metres" },
+  "encoding",
+  "bounds": [xmin, ymin, xmax, ymax],                    of the roads' points
+  "class_order": ["trunk", "primary", "secondary", "tertiary"],
+  "rules": { "classes", "autoroutes", "unnamed", "clip", "merge", "join_m", "shortest", "tertiary_min_length_m",
+             "length", "order", "label_points" },        sentences for people, and the values of two options
+  "sources": { "roads", "autoroutes", "municipalities", "boroughs" },
+  "roads": [ { "name": "Rue Sherbrooke Est",             String; "" for a way without a name tag
+               "class": "primary",                       one of class_order
+               "length_m": 35132,                        whole metres (u32 is enough)
+               "lines": [ [x0, y0, dx1, dy1, …], … ] }, … ],                           1,985 roads, 4,060 lines
+  "places": { "municipalities": [ { "code": "66023", "name": "Montréal", "part": "island", "point": [x, y] }, … ],   82
+              "boroughs":       [ { "name": "Le Plateau-Mont-Royal", "point": [x, y] }, … ] } }                      19
+```
+
+In Rust: `name: String`, `class: String` (or an enum of the four), `length_m: u32`, `lines: Vec<Vec<i32>>`,
+`point: [i32; 2]`. `credit.roads` must be shown wherever the roads or their names are drawn, `credit.boroughs`
+wherever the borough names are.
+
+**Roads.**
+
+- They are the OpenStreetMap ways tagged `highway` = `trunk`, `primary`, `secondary` or `tertiary` inside the 82.
+  No `motorway` way and no `_link` way is in the file: **the autoroutes are in `highways.json` and are not repeated
+  here**. A trunk way that runs along a line of `highways.json` (within 15 m of it and within 30° of its direction,
+  over more than half of its length) is left out: 61 ways, 57 of them the trunk-tagged ways of the Ville-Marie. The
+  service roads beside an autoroute are in the file with the class OpenStreetMap gives them.
+- `name` is OpenStreetMap's `name` tag, unchanged (capitals, accents, hyphens; « Rue Sherbrooke Est » and « Rue
+  Sherbrooke Ouest » are two names). A way without the tag is kept only if it is trunk or primary; its `name` is
+  the empty string (9 roads): draw the line, no label.
+- **A road is the ways of one name and one class that touch**, merged. So two roads can have the same name: the
+  same name in two towns (« Rue Principale », tertiary: 11 roads), a road that changes class along its course, or
+  the two carriageways of a divided road that never join (« Boulevard Henri-Bourassa Est », primary: 2 roads). 334
+  of the 1,504 pairs of name and class have more than one road. When labelling, skip a name that is already drawn
+  close by.
+- `lines`: a road has one line or several (a divided road is drawn as its two carriageways; a line ends where three
+  or more of the road's ways meet). The direction of a line is the direction of the ways, which means nothing here:
+  turn a label so that it reads from left to right. Lines are cut at the outline of the 82 (`territory` of
+  `outlines_fine.json`), then simplified with a tolerance of 3 m and rounded: a point can lie outside that outline
+  by up to 3 m and the rounding. A road shorter than 3 m once cut is left out.
+- `length_m` is the length of the road's lines before simplification (the lines as drawn are 0.04 % shorter in
+  all); both carriageways of a divided road are counted.
+- **Order:** by class in the order of `class_order`, then by `length_m`, the longest first. Reading the array from
+  the start gives the roads to label first.
+
+| class | roads | lines | points | km (`length_m`) |
+|---|---|---|---|---|
+| `trunk` | 32 | 82 | 501 | 114.4 |
+| `primary` | 151 | 369 | 2,886 | 624.0 |
+| `secondary` | 378 | 980 | 7,051 | 1,300.8 |
+| `tertiary` | 1,424 | 2,629 | 19,521 | 3,124.0 |
+| all | 1,985 | 4,060 | 29,959 | 5,163.2 |
+
+**Places.**
+
+- `municipalities`: the 82, in the order of `outlines.json`, with its `code`, `name` and `part` unchanged.
+- `boroughs`: the 19 boroughs of the City of Montréal, in the order of the City's file, `name` being its field
+  `NOM` unchanged. The file joins the parts of a compound name with a plain hyphen (« Côte-des-Neiges-Notre-Dame-de-Grâce »,
+  « Rosemont-La Petite-Patrie ») and writes a straight apostrophe (« L'Île-Bizard-Sainte-Geneviève »). The boroughs
+  are parts of the municipality of Montréal (code `66023`), which has a label point of its own among the 82.
+- `point` is where to put the name: the centre of the largest circle that fits inside the largest land part of the
+  polygon (the polygon less the water of `outlines.json`). It is inside the polygon in both outline files and in no
+  water polygon of either; a borough's point is inside the borough and inside the polygon of code `66023`. The
+  smallest circles: 164 m (L'Île-Dorval) among the municipalities, 742 m (Outremont) among the boroughs.
