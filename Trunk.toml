@@ -5,4 +5,4 @@ dist = "dist"
 public_url = "./"
 
 [watch]
-ignore = ["dist", "target", "prep"]
+ignore = ["dist", "dist-w2", "dist-w3", "dist-w4", "target", "prep"]
