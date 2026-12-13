@@ -1,4 +1,5 @@
 /dist/
+/dist-w2/
 /target/
 **/*.rs.bk
 .DS_Store

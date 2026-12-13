@@ -30,8 +30,11 @@ uniform float u_half_width;
 uniform float u_t;
 out float v_across;
 void main() {
-    if (u_t < a_year) {
-        // not open yet at this time: outside the clip volume
+    if (u_t <= a_year) {
+        // not open yet at this time: outside the clip volume. The end of the
+        // year Y is T = Y + 1: a still picture of the end of the year Y shows
+        // the lines of the years up to Y, and those of the year Y + 1 appear
+        // as soon as the time moves on.
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         v_across = 0.0;
         return;
@@ -119,15 +122,23 @@ impl LineBuilder {
         gl.enable_vertex_attrib_array(3);
         gl.vertex_attrib_pointer_with_i32(3, 1, Gl::UNSIGNED_SHORT, false, stride, 18);
         gl.bind_vertex_array(None);
-        Ok(LineSet { vao, _buffer: buffer, n: self.vertices.len() as i32 })
+        Ok(LineSet { vao, buffer, n: self.vertices.len() as i32 })
     }
 }
 
 /// Segments on the graphics card.
 pub struct LineSet {
     vao: WebGlVertexArrayObject,
-    _buffer: WebGlBuffer,
+    buffer: WebGlBuffer,
     n: i32,
+}
+
+impl LineSet {
+    /// Free the set's buffer on the graphics card.
+    pub fn delete(self, gl: &Gl) {
+        gl.delete_vertex_array(Some(&self.vao));
+        gl.delete_buffer(Some(&self.buffer));
+    }
 }
 
 pub struct LineProgram {

@@ -3,3 +3,5 @@
 pub mod controls;
 pub mod header;
 pub mod legend;
+pub mod markers;
+pub mod panel;

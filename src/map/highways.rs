@@ -1,5 +1,6 @@
 //! The autoroutes, from `highways.json`: thin lines under the dots, each
-//! piece drawn from the first moment of its year (display time T >= year).
+//! piece drawn during and after its year (display time T > year: the still
+//! picture of the end of the year before does not show it).
 //! The time is a uniform of the line program: moving the year uploads nothing.
 
 use super::basemap::{LineBuilder, LineProgram, LineSet};

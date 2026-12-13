@@ -5,10 +5,11 @@
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext, WebGlBuffer, WebGlProgram, WebGlShader, WebGlUniformLocation};
 
-use super::basemap::{Basemap, LineProgram};
+use super::basemap::{Basemap, LineBuilder, LineProgram, LineSet, FINE_BELOW_M_PER_PX};
 use super::camera::{Bounds, Camera, Viewport};
-use super::dots::{dot_style, DotsLayer};
+use super::dots::{dot_style, DotsLayer, ModelDraw};
 use super::highways::HighwaysLayer;
+use super::select::Segment;
 
 pub type Gl = WebGl2RenderingContext;
 
@@ -30,6 +31,13 @@ pub const HIGHWAY_PX: f64 = 1.1 * 100.0 / 72.0;
 /// In a view wider than the video's wide frame the lines are thinned by the
 /// ratio of the scales, down to this factor.
 pub const MIN_LINE_FACTOR: f64 = 0.3;
+
+/// The selection (not in the video): the outline of the selected
+/// municipality, or of its whole part, over the dots; the selected autoroute
+/// piece under them. Widths in CSS pixels.
+pub const SELECTED: [f32; 3] = [0x22 as f32 / 255.0, 0x22 as f32 / 255.0, 0x22 as f32 / 255.0];
+pub const SELECTED_OUTLINE_PX: f64 = 2.25;
+pub const SELECTED_HIGHWAY_PX: f64 = 4.5;
 
 /// A WebGL 2 context for the canvas: opaque, no multisampling (the lines and
 /// the dots smooth their own edges), no depth buffer, a stencil buffer.
@@ -114,6 +122,56 @@ pub struct Frame {
     pub n_dots: f64,
     /// The scale of the video's wide frame, in metres a pixel.
     pub wide_scale: f64,
+    /// The model after 2025: set while the leaving times govern the dots.
+    pub model: Option<ModelDraw>,
+    /// What marks the selection in this frame.
+    pub marked: Marked,
+}
+
+/// What of the selection's lines a frame draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Marked {
+    #[default]
+    Nothing,
+    /// The outline of the selected municipality.
+    Municipality,
+    /// The outline of a whole part (0 the island of Montréal, 1 Laval, 2 the ring).
+    Part(usize),
+    /// The selected autoroute piece.
+    Piece,
+}
+
+/// The lines that mark the selection, on the graphics card. Index 0 is the
+/// coarse level of the outlines, 1 the fine one.
+#[derive(Default)]
+pub struct Highlight {
+    pub municipality: [Option<LineSet>; 2],
+    /// The outline of each part at each level: built when first needed, kept.
+    pub parts: [[Option<LineSet>; 3]; 2],
+    pub piece: Option<LineSet>,
+}
+
+impl Highlight {
+    pub fn line_set(gl: &Gl, segments: &[Segment]) -> Result<LineSet, String> {
+        let mut b = LineBuilder::default();
+        for &(p, q) in segments {
+            b.segment(p, q, 0);
+        }
+        b.finish(gl)
+    }
+
+    /// Forget the lines of the selected municipality and piece (the parts'
+    /// outlines are kept).
+    pub fn clear_selection(&mut self, gl: &Gl) {
+        for slot in self.municipality.iter_mut() {
+            if let Some(set) = slot.take() {
+                set.delete(gl);
+            }
+        }
+        if let Some(set) = self.piece.take() {
+            set.delete(gl);
+        }
+    }
 }
 
 /// What a frame drew, for the measuring overlay.
@@ -136,6 +194,7 @@ pub struct Renderer {
     /// The colours of the three fuel classes (the first is also the single
     /// colour of the years without classes).
     pub class_colours: [[f32; 3]; 3],
+    pub highlight: Highlight,
 }
 
 impl Renderer {
@@ -147,7 +206,7 @@ impl Renderer {
         let lines = LineProgram::new(&gl)?;
         let basemap = Basemap::new(&gl)?;
         let highways = HighwaysLayer::new();
-        Ok(Renderer { gl, lines, basemap, highways, dots: None, class_colours: super::dots::CLASS_COLOURS })
+        Ok(Renderer { gl, lines, basemap, highways, dots: None, class_colours: super::dots::CLASS_COLOURS, highlight: Highlight::default() })
     }
 
     /// The name of the graphics card as the browser gives it (for reports).
@@ -187,6 +246,9 @@ impl Renderer {
         self.lines.begin(gl, centre, k, half_px, f.t as f32);
         self.basemap.draw_lines(gl, &self.lines, f.cam.scale, mix(LAND_EDGE_PX) as f32, mix(OUTLINE_PX) as f32);
         self.highways.draw(gl, &self.lines, (HIGHWAY_PX * thin * f.vp.dpr) as f32);
+        if let (Marked::Piece, Some(piece)) = (f.marked, &self.highlight.piece) {
+            self.lines.draw(gl, piece, HIGHWAY, (SELECTED_HIGHWAY_PX * f.vp.dpr) as f32);
+        }
 
         let mut stats = DrawStats::default();
         if let Some(dots) = &self.dots {
@@ -195,8 +257,19 @@ impl Renderer {
             let view = f.cam.view(&f.vp);
             let view = Bounds { x0: view.x0 - margin, y0: view.y0 - margin, x1: view.x1 + margin, y1: view.y1 + margin };
             let t_units = crate::data::grid::time_units(f.year0, f.t) as f32;
-            let (n, calls) = dots.draw(gl, &view, centre, k, t_units, &style, &self.class_colours);
+            let (n, calls) = dots.draw(gl, &view, centre, k, t_units, &style, &self.class_colours, f.model);
             stats = DrawStats { dot_vertices: n, dot_calls: calls, dot_radius_px: style.radius_px, dot_alpha: style.alpha };
+        }
+        // the outline of the selection, over the dots: at the level of detail the base map uses, if it is ready
+        let levels = if f.cam.scale < FINE_BELOW_M_PER_PX { [1, 0] } else { [0, 1] };
+        let outline = match f.marked {
+            Marked::Municipality => levels.iter().find_map(|&l| self.highlight.municipality[l].as_ref()),
+            Marked::Part(p) if p < 3 => levels.iter().find_map(|&l| self.highlight.parts[l][p].as_ref()),
+            _ => None,
+        };
+        if let Some(set) = outline {
+            self.lines.begin(gl, centre, k, half_px, f.t as f32);
+            self.lines.draw(gl, set, SELECTED, (SELECTED_OUTLINE_PX * f.vp.dpr) as f32);
         }
         gl.bind_vertex_array(None);
         stats

@@ -1,28 +1,65 @@
 //! The header: the title, the year, the number for the 82 together at that
 //! year end and the year's status line. The number, what it counts, the name
 //! of the territory and the status line all come from `values.json`.
+//!
+//! With the model after 2025 switched on: the number of dots in the model's
+//! picture at that year end, and the model's fixed line in place of the
+//! status line, exactly as `values.json` gives them.
 
 use leptos::prelude::*;
 
 use crate::i18n::group_digits;
-use crate::state::AppState;
+use crate::state::{AppState, ModelStatus};
 
 #[component]
 pub fn Header() -> impl IntoView {
     let state = expect_context::<AppState>();
     let t = move || state.lang.get().t();
     let count = move || {
-        state.values.get().and_then(|v| v.total(state.year.get())).map(|n| group_digits(n, t().thousands)).unwrap_or_default()
+        let Some(v) = state.values.get() else {
+            return String::new();
+        };
+        let n = match state.model.get() {
+            ModelStatus::On => v.model_remaining(state.year.get()),
+            // the model's picture is not on screen yet: no number of it
+            ModelStatus::Loading => return "…".to_string(),
+            ModelStatus::Off | ModelStatus::Failed => v.total(state.year.get()),
+        };
+        n.map(|n| group_digits(n, t().thousands)).unwrap_or_default()
     };
-    let count_label = move || state.values.get().map(|v| format!("{} · {}", v.what_is_counted(), v.territories.all82)).unwrap_or_default();
-    let status = move || state.values.get().and_then(|v| v.status_line(state.year.get()).map(str::to_string)).unwrap_or_default();
+    let count_label = move || {
+        state
+            .values
+            .get()
+            .map(|v| {
+                if state.model.get().switched_on() {
+                    format!("{} · {}", t().model_count_label, v.model_after_2025.territory)
+                } else {
+                    format!("{} · {}", v.by_year.what_short, v.territories.all82)
+                }
+            })
+            .unwrap_or_default()
+    };
+    let status = move || {
+        state
+            .values
+            .get()
+            .and_then(|v| {
+                if state.model.get().switched_on() {
+                    Some(v.model_after_2025.fixed_line.clone())
+                } else {
+                    v.status_line(state.year.get()).map(str::to_string)
+                }
+            })
+            .unwrap_or_default()
+    };
     let switch_language = move |_| {
         let lang = state.lang.get_untracked().other();
         state.lang.set(lang);
         state.map.with_value(|map| map.write_address());
     };
     view! {
-        <header id="gmv-header" class="panel header">
+        <header id="gmv-header" class="panel header" class:in-model=move || state.model.get().switched_on()>
             <div class="title-row">
                 <h1>{move || t().title}</h1>
                 <button class="lang" type="button" on:click=switch_language title=move || t().switch_language aria-label=move || t().switch_language>

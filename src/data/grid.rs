@@ -2,6 +2,7 @@
 //!
 //! This file has no web dependency, so that `cargo test` runs it natively.
 //! The format is described in `prep/FORMAT_GRID.md`, part 1 (version 2).
+//! The file of the model after 2025 (part 2) is read in `model.rs`.
 //!
 //! Words used here, as in the format's description:
 //! - a **life** is one dot: it enters the picture at a year end `E` and leaves
@@ -147,19 +148,20 @@ pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// A cursor over a slice of varints and raw bytes.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(buf: &'a [u8]) -> Self {
+    pub(crate) fn new(buf: &'a [u8]) -> Self {
         Reader { buf, pos: 0 }
     }
 
-    /// One unsigned LEB128 number.
-    #[inline]
-    fn varint(&mut self) -> Result<u64, String> {
+    /// One unsigned LEB128 number. (Inlined in every reading loop: the grid
+    /// file alone holds some ten million of them.)
+    #[inline(always)]
+    pub(crate) fn varint(&mut self) -> Result<u64, String> {
         let mut value = 0u64;
         let mut shift = 0u32;
         loop {
@@ -176,14 +178,14 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn raw(&mut self, n: usize) -> Result<&'a [u8], String> {
+    pub(crate) fn raw(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self.pos.checked_add(n).filter(|&e| e <= self.buf.len()).ok_or("a section runs past the end of the file")?;
         let out = &self.buf[self.pos..end];
         self.pos = end;
         Ok(out)
     }
 
-    fn done(&self) -> bool {
+    pub(crate) fn done(&self) -> bool {
         self.pos == self.buf.len()
     }
 }
@@ -413,12 +415,12 @@ impl Grid {
         let n = self.header.n_years as usize;
         let mut diff = [vec![0i64; n + 1], vec![0i64; n + 1], vec![0i64; n + 1]];
         for rec in 0..self.rec_cell.len() {
-            let part = self.rec_part[rec] as usize;
-            for run in self.rec_first_run[rec] as usize..self.rec_first_run[rec + 1] as usize {
-                let c = self.run_count[run] as i64;
-                diff[part][self.run_e[run] as usize] += c;
-                if let Some(d) = self.run_end(run) {
-                    diff[part][d as usize] -= c;
+            let diff = &mut diff[self.rec_part[rec] as usize];
+            let runs = self.rec_first_run[rec] as usize..self.rec_first_run[rec + 1] as usize;
+            for ((&e, &d), &count) in self.run_e[runs.clone()].iter().zip(&self.run_d[runs.clone()]).zip(&self.run_count[runs]) {
+                diff[e as usize] += count as i64;
+                if d != NO_END {
+                    diff[d as usize] -= count as i64;
                 }
             }
         }
@@ -478,6 +480,8 @@ pub struct Stretch {
     pub x: f64,
     pub y: f64,
     pub cell: u32,
+    /// The record index (a cell and a part), as the model file counts them.
+    pub rec: u32,
     pub part: u8,
     pub class: u8,
     pub start: u16,
@@ -553,11 +557,11 @@ pub fn for_each_stretch(g: &Grid, seed: u64, mut f: impl FnMut(&Stretch)) {
                         continue;
                     }
                     let at = ch.year * TIME_UNITS as u16 + 1 + rng.below(TIME_UNITS) as u16;
-                    f(&Stretch { x, y, cell, part, class, start, end: at });
+                    f(&Stretch { x, y, cell, rec: rec as u32, part, class, start, end: at });
                     start = at;
                     class = ch.class;
                 }
-                f(&Stretch { x, y, cell, part, class, start, end });
+                f(&Stretch { x, y, cell, rec: rec as u32, part, class, start, end });
             }
         }
     }

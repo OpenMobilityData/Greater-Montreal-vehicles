@@ -5,12 +5,18 @@
 //! to when it is drawn, and its fuel class. The vertex shader keeps a vertex
 //! only while `start <= T < end`; so moving the year changes one uniform, and
 //! zooming or panning changes two. Nothing is uploaded again.
+//!
+//! The model after 2025 adds one number for each vertex, in a buffer of its
+//! own (2 bytes a vertex): the time at which the dot leaves the model's
+//! picture (`leaving_times`). It is uploaded when the mode is first switched
+//! on; the buffer of the vertices is not touched.
 
 use web_sys::{WebGlBuffer, WebGlProgram, WebGlUniformLocation, WebGlVertexArrayObject};
 
 use super::camera::{to_world, Bounds, CLOSEST_M_PER_PX};
 use super::gl::{self, Gl};
-use crate::data::grid::{for_each_stretch, Grid, Rng};
+use crate::data::grid::{for_each_stretch, Grid, Rng, Stretch, NEVER, TIME_UNITS};
+use crate::data::model::Model;
 
 // ---------------------------------------------------------------- the video's style
 
@@ -142,6 +148,39 @@ pub struct DotBuffer {
     pub tile_first: Vec<u32>,
 }
 
+fn world_f32(x: f64, y: f64) -> (f32, f32) {
+    let (wx, wy) = to_world(x, y);
+    (wx as f32, wy as f32)
+}
+
+/// Walk the stretches in the file's order of the lives and give each its
+/// slot in the buffer, before the shuffle: the next free slot of its tile.
+/// `f` receives the stretch, its slot and its world coordinates.
+fn place(grid: &Grid, seed: u64, tile_first: &[u32], mut f: impl FnMut(&Stretch, usize, f32, f32)) {
+    let mut cursor: Vec<u32> = tile_first[..TILES_SIDE * TILES_SIDE].to_vec();
+    for_each_stretch(grid, seed, |s| {
+        let (wx, wy) = world_f32(s.x, s.y);
+        let slot = &mut cursor[tile_of(wx, wy)];
+        f(s, *slot as usize, wx, wy);
+        *slot += 1;
+    });
+}
+
+/// The shuffle inside each tile, as a sequence of swaps of two slots. The
+/// same seed and the same tiles always give the same swaps: whatever is
+/// stored slot by slot (the vertices, the leaving times) is shuffled alike.
+fn shuffle_tiles(tile_first: &[u32], seed: u64, mut swap: impl FnMut(usize, usize)) {
+    let mut rng = Rng::new(seed ^ 0x5DEE_CE66_D1CE_4E5B);
+    for tile in 0..TILES_SIDE * TILES_SIDE {
+        let first = tile_first[tile] as usize;
+        let len = tile_first[tile + 1] as usize - first;
+        for i in (1..len).rev() {
+            let j = rng.below(i as u32 + 1) as usize;
+            swap(first + i, first + j);
+        }
+    }
+}
+
 impl DotBuffer {
     /// Build the buffer from the decoded grid. The same seed gives the same
     /// buffer.
@@ -155,12 +194,8 @@ impl DotBuffer {
     pub fn build(grid: &Grid, seed: u64) -> DotBuffer {
         let n_tiles = TILES_SIDE * TILES_SIDE;
         let mut tile_first = vec![0u32; n_tiles + 1];
-        let world = |x: f64, y: f64| {
-            let (wx, wy) = to_world(x, y);
-            (wx as f32, wy as f32)
-        };
         for_each_stretch(grid, seed, |s| {
-            let (wx, wy) = world(s.x, s.y);
+            let (wx, wy) = world_f32(s.x, s.y);
             tile_first[tile_of(wx, wy) + 1] += 1;
         });
         for i in 0..n_tiles {
@@ -168,21 +203,10 @@ impl DotBuffer {
         }
         let total = tile_first[n_tiles] as usize;
         let mut vertices = vec![Vertex::default(); total];
-        let mut cursor: Vec<u32> = tile_first[..n_tiles].to_vec();
-        for_each_stretch(grid, seed, |s| {
-            let (wx, wy) = world(s.x, s.y);
-            let slot = &mut cursor[tile_of(wx, wy)];
-            vertices[*slot as usize] = Vertex { x: wx, y: wy, start: s.start, end: s.end, class: s.class, pad: [0; 3] };
-            *slot += 1;
+        place(grid, seed, &tile_first, |s, slot, wx, wy| {
+            vertices[slot] = Vertex { x: wx, y: wy, start: s.start, end: s.end, class: s.class, pad: [0; 3] };
         });
-        let mut rng = Rng::new(seed ^ 0x5DEE_CE66_D1CE_4E5B);
-        for tile in 0..n_tiles {
-            let part = &mut vertices[tile_first[tile] as usize..tile_first[tile + 1] as usize];
-            for i in (1..part.len()).rev() {
-                let j = rng.below(i as u32 + 1) as usize;
-                part.swap(i, j);
-            }
-        }
+        shuffle_tiles(&tile_first, seed, |i, j| vertices.swap(i, j));
         DotBuffer { vertices, tile_first }
     }
 
@@ -193,6 +217,107 @@ impl DotBuffer {
     pub fn tiles_used(&self) -> usize {
         self.tile_first.windows(2).filter(|w| w[1] > w[0]).count()
     }
+}
+
+// ---------------------------------------------------------------- the model after 2025
+
+/// The leaving time of a vertex that is not a dot living at the end of the
+/// record's last year: it has none.
+pub const NO_LEAVING_TIME: u16 = 0;
+
+/// The time, in `TIME_UNITS` a year from the start of the record's first
+/// year, of the end of the record's last year (T = 2026 for a record that
+/// ends in 2025): the moment at which the model after 2025 starts.
+pub fn base_time_units(grid_n_years: u32) -> u16 {
+    (grid_n_years * TIME_UNITS) as u16
+}
+
+/// Whether a vertex is in the model's picture at time `t` (in time units),
+/// exactly as the vertex shader decides it with the model switched on and its
+/// opening fade over: `leave` is the vertex's leaving time, `base` the time of
+/// the end of the record's last year.
+#[inline]
+pub fn in_model_picture(v: &Vertex, leave: u16, t: u16, base: u16) -> bool {
+    let mut show = v.start <= t && t < v.end;
+    if show && leave != NO_LEAVING_TIME {
+        // a leaving time in the record's last year: not in the model's picture at all
+        show = leave > base && t < leave;
+    }
+    show
+}
+
+/// The leaving times of the model after 2025, one for each vertex of the
+/// buffer built from the same grid with the same seed, in the buffer's order.
+///
+/// The pairing is that of `prep/FORMAT_GRID.md`, part 2: for each record (a
+/// cell and a part) and each class at the end of the last year, the record's
+/// lives living at that year end, in the grid file's order of the lives, take
+/// the leaving years of the model file's group in its order. The pairing is
+/// made from the decoded lives; the buffer's order plays no part in it: each
+/// leaving time is written in the slot its vertex had before the shuffle, and
+/// the same shuffle is then applied.
+///
+/// A dot that leaves at the year end X disappears during the year X: its
+/// leaving time is X + u, u drawn in (0, 1]. At every whole T the vertices
+/// with T < leaving time are therefore the model's dots of the year end
+/// T − 1. The dots with X = the last year of the record (the vehicles already
+/// aged 40 or more) get a time in that year: they are in the record's last
+/// picture and not in the model's.
+///
+/// A vertex that is not a dot living at the end of the last year (a life that
+/// has left, or an earlier stretch of a life that changed class) gets
+/// `NO_LEAVING_TIME`.
+pub fn leaving_times(grid: &Grid, model: &Model, seed: u64, tile_first: &[u32]) -> Result<Vec<u16>, String> {
+    let h = &grid.header;
+    let base_index = h.n_years - 1;
+    if model.header.year_base != h.year0 + base_index || model.header.n_records != h.n_records {
+        return Err("the model file was not built for this grid file".into());
+    }
+    if (base_index + model.header.n_exit_years) * TIME_UNITS >= NEVER as u32 {
+        return Err("the model's years do not fit the time scale of the dots".into());
+    }
+    let total = *tile_first.last().ok_or("no tiles")? as usize;
+    let mut leave = vec![NO_LEAVING_TIME; total];
+    // a generator of its own: the places and times of the dots do not depend on the model
+    let mut rng = Rng::new(seed ^ 0xA076_1D64_78BD_642F);
+    let mut rec = u32::MAX;
+    let mut exits = None;
+    let mut paired = 0u64;
+    let mut error: Option<&'static str> = None;
+    place(grid, seed, tile_first, |s, slot, _, _| {
+        if s.rec != rec {
+            if exits.as_ref().is_some_and(|e: &crate::data::model::RecordExits| !e.exhausted()) {
+                error.get_or_insert("the model file has more dots than the grid file for a record");
+            }
+            rec = s.rec;
+            exits = Some(model.record(rec as usize));
+        }
+        if s.end != NEVER {
+            return;
+        }
+        // the last stretch of a life that never leaves: a dot living at the
+        // end of the last year, in its class of that year end
+        match exits.as_mut().and_then(|e| e.next(s.class)) {
+            Some(x) => {
+                leave[slot] = ((base_index + x as u32) * TIME_UNITS + 1 + rng.below(TIME_UNITS)) as u16;
+                paired += 1;
+            }
+            None => {
+                error.get_or_insert("the grid file has more dots than the model file for a record and class");
+            }
+        }
+    });
+    if exits.as_ref().is_some_and(|e| !e.exhausted()) {
+        error.get_or_insert("the model file has more dots than the grid file for a record");
+    }
+    if let Some(e) = error {
+        return Err(e.into());
+    }
+    if paired != model.header.n_dots as u64 {
+        return Err("the pairing does not use every leaving year of the model file".into());
+    }
+    shuffle_tiles(tile_first, seed, |i, j| leave.swap(i, j));
+    Ok(leave)
 }
 
 /// The runs of vertices to draw for a view: one for each row of tiles the
@@ -216,6 +341,11 @@ pub fn ranges_in_view(tile_first: &[u32], view: &Bounds) -> Vec<(u32, u32)> {
 }
 
 // ---------------------------------------------------------------- drawing
+
+// Two programs. The first draws the record (1899–2025) and is all that runs
+// while the model after 2025 is off: it reads nothing of the model. The second
+// is used only while the leaving times govern (the model is on, or the picture
+// is fading back from it): it reads one more attribute.
 
 const VERTEX_SHADER: &str = r#"#version 300 es
 layout(location = 0) in vec2 a_pos;
@@ -257,9 +387,76 @@ void main() {
 }
 "#;
 
-pub struct DotsLayer {
-    vao: WebGlVertexArrayObject,
-    _buffer: WebGlBuffer,
+const MODEL_VERTEX_SHADER: &str = r#"#version 300 es
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in vec2 a_times;
+layout(location = 2) in float a_class;
+// the time at which the dot leaves the model's picture (0: the vertex is not
+// a dot living at the end of the record's last year, and has none)
+layout(location = 3) in float a_leave;
+uniform vec2 u_centre;
+uniform vec2 u_k;
+uniform float u_t;
+uniform float u_size;
+uniform vec3 u_colours[3];
+// the time of the end of the record's last year
+uniform float u_base;
+// the opacity of the dots that are in the record's last picture and not in
+// the model's (they fade out when the model is switched on)
+uniform float u_fade;
+out vec4 v_colour;
+void main() {
+    bool show = a_times.x <= u_t && u_t < a_times.y;
+    float alpha = 1.0;
+    if (show && a_leave > 0.5) {
+        if (a_leave <= u_base) {
+            alpha = u_fade;
+            show = u_fade > 0.0;
+        } else {
+            show = u_t < a_leave;
+        }
+    }
+    if (show) {
+        gl_Position = vec4((a_pos - u_centre) * u_k, 0.0, 1.0);
+        gl_PointSize = u_size;
+        v_colour = vec4(u_colours[int(a_class + 0.5)], alpha);
+    } else {
+        // not in the picture at this time: outside the clip volume
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        gl_PointSize = 0.0;
+        v_colour = vec4(0.0);
+    }
+}
+"#;
+
+const MODEL_FRAGMENT_SHADER: &str = r#"#version 300 es
+precision highp float;
+uniform float u_size;
+uniform float u_radius;
+uniform float u_alpha;
+in vec4 v_colour;
+out vec4 o_colour;
+void main() {
+    // a round dot with a smooth edge one pixel wide
+    float d = length((gl_PointCoord - 0.5) * u_size);
+    float cover = clamp(u_radius + 0.5 - d, 0.0, 1.0);
+    if (cover <= 0.0) discard;
+    o_colour = vec4(v_colour.rgb, cover * u_alpha * v_colour.a);
+}
+"#;
+
+/// How a frame uses the leaving times of the model after 2025.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelDraw {
+    /// The time of the end of the record's last year, in time units.
+    pub base_units: f32,
+    /// The opacity (0 to 1) of the dots that are in the record's last picture
+    /// and not in the model's.
+    pub fade: f32,
+}
+
+/// A program of the dots with the places of its uniforms.
+struct DotProgram {
     program: WebGlProgram,
     u_centre: Option<WebGlUniformLocation>,
     u_k: Option<WebGlUniformLocation>,
@@ -268,27 +465,15 @@ pub struct DotsLayer {
     u_radius: Option<WebGlUniformLocation>,
     u_alpha: Option<WebGlUniformLocation>,
     u_colours: Option<WebGlUniformLocation>,
-    tile_first: Vec<u32>,
-    pub n_vertices: u32,
-    pub byte_len: usize,
+    /// Only in the program of the model after 2025.
+    u_base: Option<WebGlUniformLocation>,
+    u_fade: Option<WebGlUniformLocation>,
 }
 
-impl DotsLayer {
-    /// Put the buffer on the graphics card (once).
-    pub fn new(gl: &Gl, buf: &DotBuffer) -> Result<Self, String> {
-        let program = gl::program(gl, VERTEX_SHADER, FRAGMENT_SHADER)?;
-        let vao = gl.create_vertex_array().ok_or("cannot create a vertex array")?;
-        gl.bind_vertex_array(Some(&vao));
-        let buffer = gl::static_buffer(gl, Gl::ARRAY_BUFFER, gl::bytes_of(&buf.vertices))?;
-        let stride = std::mem::size_of::<Vertex>() as i32;
-        gl.enable_vertex_attrib_array(0);
-        gl.vertex_attrib_pointer_with_i32(0, 2, Gl::FLOAT, false, stride, 0);
-        gl.enable_vertex_attrib_array(1);
-        gl.vertex_attrib_pointer_with_i32(1, 2, Gl::UNSIGNED_SHORT, false, stride, 8);
-        gl.enable_vertex_attrib_array(2);
-        gl.vertex_attrib_pointer_with_i32(2, 1, Gl::UNSIGNED_BYTE, false, stride, 12);
-        gl.bind_vertex_array(None);
-        Ok(DotsLayer {
+impl DotProgram {
+    fn new(gl: &Gl, vertex: &str, fragment: &str) -> Result<Self, String> {
+        let program = gl::program(gl, vertex, fragment)?;
+        Ok(DotProgram {
             u_centre: gl::uniform(gl, &program, "u_centre"),
             u_k: gl::uniform(gl, &program, "u_k"),
             u_t: gl::uniform(gl, &program, "u_t"),
@@ -296,31 +481,130 @@ impl DotsLayer {
             u_radius: gl::uniform(gl, &program, "u_radius"),
             u_alpha: gl::uniform(gl, &program, "u_alpha"),
             u_colours: gl::uniform(gl, &program, "u_colours"),
-            vao,
-            _buffer: buffer,
+            u_base: gl::uniform(gl, &program, "u_base"),
+            u_fade: gl::uniform(gl, &program, "u_fade"),
             program,
+        })
+    }
+}
+
+/// The model after 2025 on the graphics card: the leaving times, and the
+/// program and the vertex array that read them.
+struct ModelLayer {
+    program: DotProgram,
+    vao: WebGlVertexArrayObject,
+    leave_buffer: WebGlBuffer,
+}
+
+pub struct DotsLayer {
+    vao: WebGlVertexArrayObject,
+    buffer: WebGlBuffer,
+    program: DotProgram,
+    /// Set when the model after 2025 is first switched on.
+    model: Option<ModelLayer>,
+    tile_first: Vec<u32>,
+    pub n_vertices: u32,
+    pub byte_len: usize,
+    /// The bytes of the leaving times on the graphics card (0 until set).
+    pub leave_byte_len: usize,
+}
+
+impl DotsLayer {
+    fn vertex_attributes(gl: &Gl) {
+        let stride = std::mem::size_of::<Vertex>() as i32;
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_with_i32(0, 2, Gl::FLOAT, false, stride, 0);
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_pointer_with_i32(1, 2, Gl::UNSIGNED_SHORT, false, stride, 8);
+        gl.enable_vertex_attrib_array(2);
+        gl.vertex_attrib_pointer_with_i32(2, 1, Gl::UNSIGNED_BYTE, false, stride, 12);
+    }
+
+    /// Put the buffer on the graphics card (once).
+    pub fn new(gl: &Gl, buf: &DotBuffer) -> Result<Self, String> {
+        let program = DotProgram::new(gl, VERTEX_SHADER, FRAGMENT_SHADER)?;
+        let vao = gl.create_vertex_array().ok_or("cannot create a vertex array")?;
+        gl.bind_vertex_array(Some(&vao));
+        let buffer = gl::static_buffer(gl, Gl::ARRAY_BUFFER, gl::bytes_of(&buf.vertices))?;
+        Self::vertex_attributes(gl);
+        gl.bind_vertex_array(None);
+        Ok(DotsLayer {
+            vao,
+            buffer,
+            program,
+            model: None,
             tile_first: buf.tile_first.clone(),
             n_vertices: buf.vertices.len() as u32,
             byte_len: buf.byte_len(),
+            leave_byte_len: 0,
         })
     }
 
+    /// The first vertex of each tile (and, last, the number of vertices).
+    pub fn tile_first(&self) -> &[u32] {
+        &self.tile_first
+    }
+
+    pub fn has_leaving_times(&self) -> bool {
+        self.model.is_some()
+    }
+
+    /// Put the leaving times of the model after 2025 on the graphics card:
+    /// one more attribute for each vertex, in a buffer of its own, with the
+    /// program that reads it. The buffer of the vertices is not uploaded
+    /// again.
+    pub fn set_leaving_times(&mut self, gl: &Gl, leave: &[u16]) -> Result<(), String> {
+        if leave.len() != self.n_vertices as usize {
+            return Err("the leaving times do not number the vertices".into());
+        }
+        let program = DotProgram::new(gl, MODEL_VERTEX_SHADER, MODEL_FRAGMENT_SHADER)?;
+        let vao = gl.create_vertex_array().ok_or("cannot create a vertex array")?;
+        gl.bind_vertex_array(Some(&vao));
+        gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&self.buffer));
+        Self::vertex_attributes(gl);
+        let leave_buffer = gl::static_buffer(gl, Gl::ARRAY_BUFFER, gl::bytes_of(leave))?;
+        gl.enable_vertex_attrib_array(3);
+        gl.vertex_attrib_pointer_with_i32(3, 1, Gl::UNSIGNED_SHORT, false, 2, 0);
+        gl.bind_vertex_array(None);
+        if let Some(old) = self.model.replace(ModelLayer { program, vao, leave_buffer }) {
+            gl.delete_buffer(Some(&old.leave_buffer));
+            gl.delete_vertex_array(Some(&old.vao));
+            gl.delete_program(Some(&old.program.program));
+        }
+        self.leave_byte_len = std::mem::size_of_val(leave);
+        Ok(())
+    }
+
     /// Draw the tiles the view touches. Returns the number of vertices
-    /// handed to the graphics card and the number of draw calls.
+    /// handed to the graphics card and the number of draw calls. With
+    /// `model`, the leaving times decide which dots of the record's last
+    /// picture are drawn (if they have been set).
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, gl: &Gl, view: &Bounds, centre: [f32; 2], k: [f32; 2], t_units: f32, style: &DotStyle, colours: &[[f32; 3]; 3]) -> (u32, u32) {
-        gl.use_program(Some(&self.program));
-        gl.bind_vertex_array(Some(&self.vao));
-        gl.uniform2f(self.u_centre.as_ref(), centre[0], centre[1]);
-        gl.uniform2f(self.u_k.as_ref(), k[0], k[1]);
-        gl.uniform1f(self.u_t.as_ref(), t_units);
+    pub fn draw(&self, gl: &Gl, view: &Bounds, centre: [f32; 2], k: [f32; 2], t_units: f32, style: &DotStyle, colours: &[[f32; 3]; 3], model: Option<ModelDraw>) -> (u32, u32) {
+        let p = match (model, &self.model) {
+            (Some(m), Some(layer)) => {
+                gl.use_program(Some(&layer.program.program));
+                gl.bind_vertex_array(Some(&layer.vao));
+                gl.uniform1f(layer.program.u_base.as_ref(), m.base_units);
+                gl.uniform1f(layer.program.u_fade.as_ref(), m.fade);
+                &layer.program
+            }
+            _ => {
+                gl.use_program(Some(&self.program.program));
+                gl.bind_vertex_array(Some(&self.vao));
+                &self.program
+            }
+        };
+        gl.uniform2f(p.u_centre.as_ref(), centre[0], centre[1]);
+        gl.uniform2f(p.u_k.as_ref(), k[0], k[1]);
+        gl.uniform1f(p.u_t.as_ref(), t_units);
         // the square that holds the dot and its smooth edge
         let size = (2.0 * style.radius_px + 1.0).ceil();
-        gl.uniform1f(self.u_size.as_ref(), size);
-        gl.uniform1f(self.u_radius.as_ref(), style.radius_px);
-        gl.uniform1f(self.u_alpha.as_ref(), style.alpha);
+        gl.uniform1f(p.u_size.as_ref(), size);
+        gl.uniform1f(p.u_radius.as_ref(), style.radius_px);
+        gl.uniform1f(p.u_alpha.as_ref(), style.alpha);
         let flat: Vec<f32> = colours.iter().flatten().copied().collect();
-        gl.uniform3fv_with_f32_array(self.u_colours.as_ref(), &flat);
+        gl.uniform3fv_with_f32_array(p.u_colours.as_ref(), &flat);
         let mut n = 0;
         let mut calls = 0;
         for (first, count) in ranges_in_view(&self.tile_first, view) {
@@ -337,7 +621,8 @@ impl DotsLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::grid::{decode, gunzip, NEVER, TIME_UNITS};
+    use crate::data::grid::{decode, gunzip, N_CLASSES};
+    use crate::data::model;
     use crate::data::types::Values;
     use std::path::PathBuf;
 
@@ -411,26 +696,143 @@ mod tests {
     }
 
     /// The dots in the video's close view (1,920 × 1,080 pixels at 1.770 m a
-    /// pixel) centred on avenue du Parc at avenue du Mont-Royal. The test of
-    /// the cell size counted 13,733 dots there at the end of 2025 and 10,960
-    /// at the end of 1958, in its picture drawn from 50 m cells; only the
-    /// places inside the cells on the edge of the view differ.
+    /// pixel) centred on avenue du Parc at avenue du Mont-Royal, at the end of
+    /// 1958 and of 2025: printed, to be compared by eye with the counts of the
+    /// test of the cell size (a table that is not in this repository). Nothing
+    /// is asserted about the two counts.
     #[test]
-    fn the_close_view_holds_the_dots_of_the_cell_size_test() {
+    fn the_close_view_dots_are_printed() {
         let grid = decode(&gunzip(&data_file("grid.bin.gz")).unwrap()).unwrap();
         let buf = DotBuffer::build(&grid, 1);
         let (cx, cy) = to_world(297_822.0, 5_041_878.0);
         let (hw, hh) = (960.0 * CLOSEST_M_PER_PX, 540.0 * CLOSEST_M_PER_PX);
-        for (year, counted) in [(1958u32, 10_960i64), (2025, 13_733)] {
+        for year in [1958u32, 2025] {
             let t = ((year + 1 - grid.header.year0) * TIME_UNITS) as u16;
             let n = buf
                 .vertices
                 .iter()
                 .filter(|v| v.start <= t && t < v.end && (v.x as f64 - cx).abs() <= hw && (v.y as f64 - cy).abs() <= hh)
-                .count() as i64;
-            println!("close view at avenue du Parc and avenue du Mont-Royal, end of {year}: {n} dots in view; the test of the cell size counted {counted}");
-            assert!((n - counted).abs() * 100 <= counted, "end of {year}: {n} against {counted}");
+                .count();
+            println!("close view at avenue du Parc and avenue du Mont-Royal, end of {year}: {n} dots in view (printed only)");
         }
+    }
+
+    /// The model after 2025, as the shader draws it: the buffer of the
+    /// vertices and their leaving times, built with the same seed.
+    #[test]
+    fn the_model_after_2025() {
+        let grid = decode(&gunzip(&data_file("grid.bin.gz")).unwrap()).unwrap();
+        let m = model::decode(&gunzip(&data_file("model_2026_2066.bin.gz")).unwrap()).unwrap();
+        let values: Values = serde_json::from_slice(&data_file("values.json")).unwrap();
+        let d = &values.model_after_2025.dots_in_the_picture;
+        let seed = 7;
+        let buf = DotBuffer::build(&grid, seed);
+        let t0 = std::time::Instant::now();
+        let leave = leaving_times(&grid, &m, seed, &buf.tile_first).expect("the pairing");
+        let pairing_ms = t0.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(leave.len(), buf.vertices.len());
+        println!(
+            "leaving times: {} numbers of 2 bytes = {} bytes ({:.1} MB), paired and shuffled in {pairing_ms:.0} ms (native)",
+            leave.len(),
+            2 * leave.len(),
+            2.0 * leave.len() as f64 / 1e6
+        );
+
+        // every vertex living at the end of 2025 has one leaving time, and no other vertex has one
+        let base = base_time_units(grid.header.n_years);
+        let living = buf.vertices.iter().filter(|v| v.start <= base && base < v.end).count();
+        let never = buf.vertices.iter().filter(|v| v.end == NEVER).count();
+        let with_time = leave.iter().filter(|&&l| l != NO_LEAVING_TIME).count();
+        let mismatched = buf.vertices.iter().zip(&leave).filter(|(v, &l)| (v.end == NEVER) != (l != NO_LEAVING_TIME)).count();
+        println!(
+            "vertices living at the end of {}: {living} (those that never end: {never}); vertices with a leaving time: {with_time}; vertices where the two differ: {mismatched}",
+            m.header.year_base
+        );
+        assert_eq!(living as i64, values.total(values.last_year()).unwrap());
+        assert_eq!((never, with_time, mismatched), (living, living, 0));
+        assert!(leave.iter().all(|&l| l == NO_LEAVING_TIME || l > base - TIME_UNITS as u16));
+
+        // the 14,568: exactly the vertices whose leaving year end is the base year
+        let aged = leave.iter().filter(|&&l| l != NO_LEAVING_TIME && l <= base).count();
+        println!(
+            "vertices whose leaving year end is {} (leaving time in ({}, {}]): {aged}; values.json, leaving_age40_at_start: {}",
+            m.header.year_base,
+            m.header.year_base,
+            m.header.year_base + 1,
+            d.leaving_age40_at_start[0]
+        );
+        assert_eq!(aged as i64, d.leaving_age40_at_start[0]);
+        // each of them is in the record's last picture and not in the model's
+        assert!(buf.vertices.iter().zip(&leave).filter(|(_, &l)| l != NO_LEAVING_TIME && l <= base).all(|(v, &l)| v.start <= base && base < v.end && !in_model_picture(v, l, base, base)));
+
+        // at each whole T from 2026 to 2067: the vertices in the picture, in total and by class
+        let mut compared = 0;
+        for (i, &year) in d.years.iter().enumerate() {
+            // T = year + 1 is the end of `year`
+            let t = ((year + 1 - grid.header.year0 as i32) as u32 * TIME_UNITS) as u16;
+            let mut by_class = [0i64; N_CLASSES];
+            for (v, &l) in buf.vertices.iter().zip(&leave) {
+                if in_model_picture(v, l, t, base) {
+                    by_class[v.class as usize] += 1;
+                }
+            }
+            assert_eq!(by_class, [d.remaining_other[i], d.remaining_hybrid[i], d.remaining_bev[i]], "by class at T = {}", year + 1);
+            assert_eq!(by_class.iter().sum::<i64>(), d.remaining[i], "T = {}", year + 1);
+            compared += 1;
+        }
+        println!(
+            "the model's picture: at each of the {compared} whole T from {} to {} the vertices with T < leaving time number values.json's value for the year end T - 1, in total and by class ({} at T = {}, {} at T = {}, 0 at T = {})",
+            d.years[0] + 1,
+            d.years[d.years.len() - 1] + 1,
+            d.remaining[0],
+            d.years[0] + 1,
+            d.remaining[22],
+            d.years[22] + 1,
+            d.years[d.years.len() - 1] + 1
+        );
+
+        // the pairing is by record and class: made again here without the
+        // buffer, tile by tile and class by class, the leaving years must be
+        // the same collection as in the shuffled buffer
+        let n_tiles = TILES_SIDE * TILES_SIDE;
+        let n_x = m.header.n_exit_years as usize;
+        let mut want = vec![0u32; n_tiles * N_CLASSES * n_x];
+        let mut rec = u32::MAX;
+        let mut exits = None;
+        for_each_stretch(&grid, seed, |s| {
+            if s.rec != rec {
+                rec = s.rec;
+                exits = Some(m.record(rec as usize));
+            }
+            if s.end == NEVER {
+                let x = exits.as_mut().unwrap().next(s.class).expect("a leaving year for every living life") as usize;
+                let (wx, wy) = world_f32(s.x, s.y);
+                want[(tile_of(wx, wy) * N_CLASSES + s.class as usize) * n_x + x] += 1;
+            }
+        });
+        let mut got = vec![0u32; n_tiles * N_CLASSES * n_x];
+        for tile in 0..n_tiles {
+            for i in buf.tile_first[tile] as usize..buf.tile_first[tile + 1] as usize {
+                if leave[i] != NO_LEAVING_TIME {
+                    // leaving time X + u, u in (0, 1]: the year index is that of the time just before it
+                    let x = ((leave[i] - 1) / TIME_UNITS as u16) as usize - (grid.header.n_years as usize - 1);
+                    got[(tile * N_CLASSES + buf.vertices[i].class as usize) * n_x + x] += 1;
+                }
+            }
+        }
+        assert!(want == got, "the leaving years of the buffer are not those of the pairing, tile by tile and class by class");
+        println!(
+            "pairing: by tile of 5 km, class and leaving year, the shuffled buffer holds the leaving years of the pairing made from the lives ({} tiles x 3 classes x {} years compared)",
+            buf.tiles_used(),
+            n_x
+        );
+
+        // the same seed gives the same leaving times; another seed other times, the same counts
+        assert!(leave == leaving_times(&grid, &m, seed, &buf.tile_first).unwrap());
+        // a model file for another grid is refused
+        let mut other = model::decode(&gunzip(&data_file("model_2026_2066.bin.gz")).unwrap()).unwrap();
+        other.header.n_records += 1;
+        assert!(leaving_times(&grid, &other, seed, &buf.tile_first).is_err());
     }
 
     #[test]

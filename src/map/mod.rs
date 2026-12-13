@@ -4,7 +4,12 @@
 //! `MapHandle` is the one object the rest of the page talks to. It owns the
 //! state that changes many times a second (camera, time) outside the page's
 //! signals; after each frame it tells the signals what the components need
-//! (the year reached, the scale bar, the measuring overlay).
+//! (the year reached, the scale bar, the markers listed, the measuring
+//! overlay).
+//!
+//! Also here: what a tap selects (`tap`, `select`), the model after 2025 as a
+//! mode of its own (`set_model`, `load_model`), and what happens when the
+//! browser takes the WebGL context away and gives it back.
 //!
 //! A frame is drawn only when something changed: every change marks the map
 //! dirty and asks for one animation frame; play, gestures and the measuring
@@ -15,6 +20,7 @@ pub mod camera;
 pub mod dots;
 pub mod gl;
 pub mod highways;
+pub mod select;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -27,12 +33,13 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
 use crate::data::grid::TIME_UNITS;
-use crate::data::types::{Highways, Outlines, Values};
+use crate::data::types::{Highways, Markers, Outlines, Values};
 use basemap::LevelBuilder;
-use crate::state::{Fragment, PerfLine, ScaleBar, Test, FIRST_YEAR, LAST_YEAR};
+use crate::state::{Fragment, ModelStatus, PerfLine, ScaleBar, Selection, Test, FIRST_YEAR, LAST_YEAR};
 use camera::{Bounds, Camera, Viewport, CLOSEST_M_PER_PX, ZOOM_STEP};
-use dots::{DotBuffer, DotsLayer};
-use gl::{DrawStats, Frame, Renderer};
+use dots::{DotBuffer, DotsLayer, ModelDraw};
+use gl::{DrawStats, Frame, Highlight, Marked, Renderer};
+use select::{HighwayShapes, Shapes};
 
 /// Play: this many milliseconds a year.
 pub const PLAY_MS_PER_YEAR: f64 = 500.0;
@@ -56,6 +63,13 @@ const TAP_MOVE_PX: f64 = 8.0;
 const FINE_SLICE_MS: f64 = 5.0;
 /// The address is rewritten this long after the last change.
 const URL_DELAY_MS: i32 = 400;
+/// When the model after 2025 is switched on, the dots that are in the picture
+/// of the end of 2025 and not in the model's fade out over this long; they
+/// fade back in when it is switched off.
+const MODEL_FADE_MS: f64 = 1000.0;
+/// The display time of the end of the record's last year: where the model
+/// after 2025 starts.
+const BASE_T: f64 = LAST_YEAR as f64 + 1.0;
 
 /// The signals the map writes to.
 #[derive(Clone, Copy)]
@@ -66,6 +80,26 @@ pub struct MapSignals {
     pub perf: RwSignal<Vec<PerfLine>>,
     pub webgl: RwSignal<bool>,
     pub lang: RwSignal<crate::i18n::Lang>,
+    pub selection: RwSignal<Option<Selection>>,
+    pub model: RwSignal<ModelStatus>,
+    pub markers_shown: RwSignal<u64>,
+}
+
+/// The times of the steps that bring the model after 2025 to the graphics
+/// card, in milliseconds.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ModelTimes {
+    pub fetch: f64,
+    /// Expanding and decoding the model file.
+    pub decode: f64,
+    /// Expanding and decoding the grid file again (its lives are not kept).
+    pub grid: f64,
+    /// Pairing the leaving years with the dots, and the shuffle.
+    pub pair: f64,
+    pub upload: f64,
+    pub gz_bytes: usize,
+    pub raw_bytes: usize,
+    pub leave_bytes: usize,
 }
 
 /// The times of the steps that bring the dots to the graphics card, in
@@ -95,6 +129,13 @@ struct Press {
     x: f64,
     y: f64,
     moved: f64,
+}
+
+/// A change of the opacity of the dots that are not in the model's picture.
+struct FadeAnim {
+    start_ms: Option<f64>,
+    from: f64,
+    to: f64,
 }
 
 /// An animated change of scale about a point of the screen.
@@ -127,6 +168,7 @@ struct Ui {
     again: bool,
     view_changed: bool,
     fetch_fine: bool,
+    markers: Option<u64>,
 }
 
 struct MapCore {
@@ -173,15 +215,42 @@ struct MapCore {
     fine_requested: bool,
     sent_bar: Option<ScaleBar>,
     ready_flagged: bool,
+    /// The seed of the dots' places and times (the model's leaving times and
+    /// a restored WebGL context need the same dots again).
+    seed: u64,
+    /// The grid file as fetched: its lives are decoded again when the model
+    /// after 2025 is switched on, and when the WebGL context is restored.
+    grid_bytes: Option<Rc<Vec<u8>>>,
+    /// The municipalities' outlines for taps: coarse, fine.
+    shapes: [Option<Shapes>; 2],
+    highway_shapes: Option<HighwayShapes>,
+    selection: Option<Selection>,
+    /// The selection before the last tap: a double tap gives it back.
+    before_tap: Option<Option<Selection>>,
+    /// The windows of the markers (start, end), and those listed now.
+    markers: Vec<(f64, f64)>,
+    markers_mask: u64,
+    /// The model after 2025: switched on; its leaving times are on the
+    /// graphics card; its file is being loaded.
+    model_wanted: bool,
+    model_ready: bool,
+    model_loading: bool,
+    /// A year of the model asked for before the model was ready.
+    model_year_wanted: Option<i32>,
+    /// The opacity of the dots that are in the picture of the end of 2025 and
+    /// not in the model's: 1 outside the model, 0 in it.
+    fade: f64,
+    fade_anim: Option<FadeAnim>,
+    /// The dots in the model's picture at each of its year ends, counted
+    /// from the model file.
+    model_counts: Option<Vec<u64>>,
+    model_load: Option<ModelTimes>,
+    /// The browser took the WebGL context away (it may give it back).
+    context_lost: bool,
 }
 
 fn now_ms() -> f64 {
     crate::data::loader::now_ms()
-}
-
-/// The year whose end the picture has reached at display time `t`.
-pub fn year_reached(t: f64) -> i32 {
-    ((t + 1e-9).floor() as i32 - 1).clamp(FIRST_YEAR, LAST_YEAR)
 }
 
 fn set_global(name: &str, value: &JsValue) {
@@ -217,13 +286,139 @@ fn summary(values: &[f64]) -> (f64, f64, f64) {
 }
 
 impl MapCore {
+    /// The first and the last year end of the model after 2025, from
+    /// `values.json` (until it is loaded: the record's last year only).
+    fn model_years(&self) -> (i32, i32) {
+        self.values.as_ref().and_then(|v| v.model_years()).unwrap_or((LAST_YEAR, LAST_YEAR))
+    }
+
+    /// The year ends the time can show now: the record's, or the model's
+    /// (only its first until its file is loaded).
+    fn year_range(&self) -> (i32, i32) {
+        if !self.model_wanted {
+            (FIRST_YEAR, LAST_YEAR)
+        } else if self.model_ready {
+            self.model_years()
+        } else {
+            (LAST_YEAR, LAST_YEAR)
+        }
+    }
+
+    /// The year whose end the picture has reached.
+    fn year(&self) -> i32 {
+        let (first, last) = self.year_range();
+        ((self.t + 1e-9).floor() as i32 - 1).clamp(first, last)
+    }
+
+    /// The model after 2025 is on and drawn.
+    fn in_model(&self) -> bool {
+        self.model_wanted && self.model_ready
+    }
+
+    fn model_status(&self) -> ModelStatus {
+        match (self.model_wanted, self.model_ready) {
+            (false, _) => ModelStatus::Off,
+            (true, false) => ModelStatus::Loading,
+            (true, true) => ModelStatus::On,
+        }
+    }
+
+    /// How the dots' leaving times are used in the next frame: in the model,
+    /// and while the picture fades back from it.
+    fn model_draw(&self) -> Option<ModelDraw> {
+        (self.model_ready && (self.model_wanted || self.fade < 1.0))
+            .then(|| ModelDraw { base_units: crate::data::grid::time_units(self.year0, BASE_T) as f32, fade: self.fade as f32 })
+    }
+
+    /// What marks the selection: an autoroute piece; the municipality when
+    /// the panel shows its own count; its whole part when the panel shows the
+    /// part's value.
+    fn marked(&self) -> Marked {
+        match &self.selection {
+            None => Marked::Nothing,
+            Some(Selection::Highway(_)) => Marked::Piece,
+            Some(Selection::Municipality(code)) => {
+                if self.model_wanted {
+                    return Marked::Municipality;
+                }
+                match &self.values {
+                    Some(v) if v.municipal_count(code, self.year()).is_none() => {
+                        v.municipality(code).and_then(|m| part_index(&m.part)).map(Marked::Part).unwrap_or(Marked::Municipality)
+                    }
+                    _ => Marked::Municipality,
+                }
+            }
+        }
+    }
+
+    /// The outlines for a tap: those the base map draws at this scale.
+    fn shapes_in_use(&self) -> Option<&Shapes> {
+        if self.cam.scale < basemap::FINE_BELOW_M_PER_PX {
+            self.shapes[1].as_ref().or(self.shapes[0].as_ref())
+        } else {
+            self.shapes[0].as_ref().or(self.shapes[1].as_ref())
+        }
+    }
+
+    /// Put the lines of the selection on the graphics card.
+    fn rebuild_highlight(&mut self) {
+        let Some(r) = &mut self.renderer else {
+            return;
+        };
+        r.highlight.clear_selection(&r.gl);
+        match &self.selection {
+            Some(Selection::Municipality(code)) => {
+                for level in 0..2 {
+                    let Some(shapes) = &self.shapes[level] else {
+                        continue;
+                    };
+                    let Some(m) = shapes.get(code) else {
+                        continue;
+                    };
+                    r.highlight.municipality[level] = Highlight::line_set(&r.gl, &shapes.municipality_outline(code)).ok();
+                    if let Some(p) = part_index(&m.part) {
+                        if r.highlight.parts[level][p].is_none() {
+                            r.highlight.parts[level][p] = Highlight::line_set(&r.gl, &shapes.part_outline(&m.part)).ok();
+                        }
+                    }
+                }
+            }
+            Some(Selection::Highway(id)) => {
+                if let Some(h) = &self.highway_shapes {
+                    let lines = h.piece_lines(id);
+                    if !lines.is_empty() {
+                        r.highlight.piece = Highlight::line_set(&r.gl, &lines).ok();
+                    }
+                }
+            }
+            None => {}
+        }
+        self.dirty = true;
+    }
+
+    /// The markers listed at the time shown, as bits.
+    fn markers_at(&self) -> u64 {
+        let mut mask = 0u64;
+        for (i, &(start, end)) in self.markers.iter().enumerate().take(64) {
+            if start < self.t && self.t <= end {
+                mask |= 1 << i;
+            }
+        }
+        mask
+    }
+
     fn n_dots(&self) -> f64 {
         if let Some(v) = &self.values {
-            return v.dots_at(self.t);
+            if self.in_model() {
+                // as in the video: through the model's years the opacity stays what it was at the
+                // end of 2025, so a thinning picture is seen as fewer dots, not as darker ones
+                return v.dots_at(BASE_T);
+            }
+            return v.dots_at(self.t.min(BASE_T));
         }
         match &self.living {
             Some(l) if !l.is_empty() => {
-                let i = (year_reached(self.t) - self.year0 as i32).clamp(0, l.len() as i32 - 1) as usize;
+                let i = (self.year() - self.year0 as i32).clamp(0, l.len() as i32 - 1) as usize;
                 l[i] as f64
             }
             _ => 0.0,
@@ -278,7 +473,16 @@ impl MapCore {
     }
 
     fn draw(&mut self, timed: bool) -> f64 {
-        let frame = Frame { cam: self.cam, vp: self.vp, t: self.t, year0: self.year0, n_dots: self.n_dots(), wide_scale: self.wide_scale };
+        let frame = Frame {
+            cam: self.cam,
+            vp: self.vp,
+            t: self.t,
+            year0: self.year0,
+            n_dots: self.n_dots(),
+            wide_scale: self.wide_scale,
+            model: self.model_draw(),
+            marked: self.marked(),
+        };
         let Some(r) = &mut self.renderer else {
             return 0.0;
         };
@@ -304,6 +508,14 @@ impl MapCore {
         if !ready || self.script.is_some() || self.test_result.is_some() {
             return;
         }
+        if kind == Test::Model {
+            // the run of the model needs its leaving times on the graphics card, and the values' years
+            if !self.in_model() || self.values.is_none() {
+                return;
+            }
+            self.fade = 0.0;
+            self.fade_anim = None;
+        }
         self.playing = false;
         self.zoom_anim = None;
         self.script = Some(Script { kind, start_ms: None, intervals: Vec::new(), draws: Vec::new(), max_vertices: 0, saved_cam: self.cam, saved_t: self.t });
@@ -314,6 +526,7 @@ impl MapCore {
     /// when the run is over.
     fn advance_script(&mut self, now: f64) -> bool {
         let widest = Camera::widest(&self.bounds, &self.vp);
+        let model_last = self.model_years().1 as f64 + 1.0;
         let Some(s) = &mut self.script else {
             return false;
         };
@@ -324,6 +537,11 @@ impl MapCore {
             Test::Sweep => {
                 self.cam = widest;
                 self.t = if u < 0.5 { first + (last - first) * (u / 0.5) } else { last - (last - first) * ((u - 0.5) / 0.5) };
+            }
+            Test::Model => {
+                // the model after 2025: from the end of 2025 to the end of its last year, and back
+                self.cam = widest;
+                self.t = if u < 0.5 { BASE_T + (model_last - BASE_T) * (u / 0.5) } else { model_last - (model_last - BASE_T) * ((u - 0.5) / 0.5) };
             }
             Test::Zoom => {
                 self.t = last;
@@ -356,6 +574,7 @@ impl MapCore {
         let name = match s.kind {
             Test::Sweep => "sweep",
             Test::Zoom => "zoom",
+            Test::Model => "model",
         };
         let renderer = self.renderer.as_ref().map(|r| r.renderer_name()).unwrap_or_default();
         let json = serde_json::json!({
@@ -396,20 +615,45 @@ impl MapCore {
             self.stats.dot_radius_px,
             self.stats.dot_alpha
         )));
-        let year = year_reached(self.t);
-        let from_grid = self.living.as_ref().and_then(|l| l.get((year - self.year0 as i32) as usize).copied());
-        let from_values = self.values.as_ref().and_then(|v| v.total(year));
+        let year = self.year();
         let show = |v: Option<i64>| v.map(|n| crate::i18n::group_digits(n, ",")).unwrap_or_else(|| "…".into());
-        let differ = matches!((from_grid, from_values), (Some(a), Some(b)) if a as i64 != b);
-        lines.push(PerfLine {
-            text: format!(
-                "living dots, end of {year}: grid {} | values.json {}{}",
-                show(from_grid.map(|n| n as i64)),
-                show(from_values),
-                if differ { "  ✗ NOT EQUAL" } else if from_grid.is_some() && from_values.is_some() { "  ✓ equal" } else { "" }
-            ),
-            alert: differ,
-        });
+        if self.in_model() {
+            let (first, _) = self.model_years();
+            let from_file = self.model_counts.as_ref().and_then(|c| c.get((year - first) as usize).copied()).map(|n| n as i64);
+            let from_values = self.values.as_ref().and_then(|v| v.model_remaining(year));
+            let differ = matches!((from_file, from_values), (Some(a), Some(b)) if a != b);
+            lines.push(PerfLine {
+                text: format!(
+                    "the model after 2025: dots in its picture, end of {year}: model file {} | values.json {}{}",
+                    show(from_file),
+                    show(from_values),
+                    if differ { "  ✗ NOT EQUAL" } else if from_file.is_some() && from_values.is_some() { "  ✓ equal" } else { "" }
+                ),
+                alert: differ,
+            });
+
+        } else {
+            let from_grid = self.living.as_ref().and_then(|l| l.get((year - self.year0 as i32) as usize).copied());
+            let from_values = self.values.as_ref().and_then(|v| v.total(year));
+            let differ = matches!((from_grid, from_values), (Some(a), Some(b)) if a as i64 != b);
+            lines.push(PerfLine {
+                text: format!(
+                    "living dots, end of {year}: grid {} | values.json {}{}",
+                    show(from_grid.map(|n| n as i64)),
+                    show(from_values),
+                    if differ { "  ✗ NOT EQUAL" } else if from_grid.is_some() && from_values.is_some() { "  ✓ equal" } else { "" }
+                ),
+                alert: differ,
+            });
+        }
+        if let (Some(v), Some(_)) = (&self.values, self.model_draw()) {
+            // in the model, and while the picture fades back from it
+            lines.push(line(format!(
+                "dots of the end of {LAST_YEAR} that are not in the model's picture: {}, drawn at {:.2} of the others' opacity",
+                crate::i18n::group_digits((v.dots_at(BASE_T) - v.model_dots_at(BASE_T)).round() as i64, ","),
+                self.fade
+            )));
+        }
         lines.push(line(format!(
             "T = {:.3}; scale {:.2} m a CSS px; canvas {:.0} × {:.0} CSS px × {:.2}",
             self.t, self.cam.scale, self.vp.w, self.vp.h, self.vp.dpr
@@ -424,6 +668,17 @@ impl MapCore {
                 l.upload,
                 crate::i18n::group_digits(l.vertices as i64, ","),
                 l.buffer_bytes as f64 / 1e6
+            )));
+        }
+        if let Some(m) = &self.model_load {
+            lines.push(line(format!(
+                "model: fetch {:.0} ms, expand and decode {:.0} ms, the grid's lives again {:.0} ms, pairing {:.0} ms, upload {:.0} ms; {:.1} MB of leaving times",
+                m.fetch,
+                m.decode,
+                m.grid,
+                m.pair,
+                m.upload,
+                m.leave_bytes as f64 / 1e6
             )));
         }
         for n in &self.notes {
@@ -449,7 +704,7 @@ impl MapCore {
             if self.playing {
                 let step = if was_continuous { dt.unwrap_or(0.0).clamp(0.0, 100.0) } else { 0.0 };
                 self.t += step / PLAY_MS_PER_YEAR;
-                let end = LAST_YEAR as f64 + 1.0;
+                let end = self.year_range().1 as f64 + 1.0;
                 if self.t >= end {
                     self.t = end;
                     self.playing = false;
@@ -469,6 +724,41 @@ impl MapCore {
                 }
                 self.after_camera_change();
                 ui.view_changed = true;
+            }
+        }
+
+        // a year of the model asked for by the address, once the model is ready
+        if self.in_model() && self.values.is_some() {
+            if let Some(y) = self.model_year_wanted.take() {
+                let (first, last) = self.model_years();
+                self.t = y.clamp(first, last) as f64 + 1.0;
+                self.dirty = true;
+            }
+        }
+        if let Some(a) = &mut self.fade_anim {
+            let start = *a.start_ms.get_or_insert(now);
+            let p = ((now - start) / MODEL_FADE_MS).clamp(0.0, 1.0);
+            self.fade = a.from + (a.to - a.from) * p;
+            if p >= 1.0 {
+                self.fade_anim = None;
+            }
+            self.dirty = true;
+        }
+        if !self.model_wanted && self.t != BASE_T && self.fade < 1.0 {
+            // away from the end of 2025 with the model off: nothing is left of its fade
+            self.fade = 1.0;
+            self.fade_anim = None;
+            self.dirty = true;
+        }
+
+        // the device's pixels a CSS pixel, read again before a frame is
+        // drawn: a window moved to another screen changes it without any
+        // change of size (see also `watch_pixel_ratio`)
+        if self.dirty {
+            if let Some(dpr) = web_sys::window().map(|w| w.device_pixel_ratio()) {
+                if dpr.is_finite() && dpr > 0.0 && (dpr.max(0.5) - self.vp.dpr).abs() > 1e-3 {
+                    self.resize();
+                }
             }
         }
 
@@ -500,9 +790,14 @@ impl MapCore {
             }
         }
 
-        ui.again = self.playing || self.zoom_anim.is_some() || self.script.is_some();
+        ui.again = self.playing || self.zoom_anim.is_some() || self.script.is_some() || self.fade_anim.is_some();
         self.last_continuous = ui.again;
-        ui.year = Some(year_reached(self.t));
+        ui.year = Some(self.year());
+        let mask = self.markers_at();
+        if mask != self.markers_mask {
+            self.markers_mask = mask;
+            ui.markers = Some(mask);
+        }
         ui.playing = Some(self.playing);
         let (metres, px) = camera::scale_bar(self.cam.scale, SCALE_BAR_MAX_PX);
         let bar = ScaleBar { metres, px: (px * 2.0).round() / 2.0 };
@@ -529,6 +824,14 @@ struct Inner {
     url_timer: Cell<Option<i32>>,
     listeners: RefCell<Vec<Closure<dyn FnMut(web_sys::Event)>>>,
     observer: RefCell<Option<(web_sys::ResizeObserver, Closure<dyn FnMut(JsValue)>)>>,
+    /// Loads the data files again (after the WebGL context was restored).
+    reload: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+/// The index of a part in the grid's order: the island of Montréal, Laval,
+/// the ring.
+fn part_index(part: &str) -> Option<usize> {
+    ["island", "laval", "ring"].iter().position(|p| *p == part)
 }
 
 /// The map, as the rest of the page holds it.
@@ -536,10 +839,13 @@ struct Inner {
 pub struct MapHandle(Rc<Inner>);
 
 impl MapHandle {
-    pub fn new(signals: MapSignals, show_perf: bool, test: Option<Test>, fragment: &Fragment) -> Self {
+    pub fn new(signals: MapSignals, show_perf: bool, test: Option<Test>, fragment: &Fragment, seed: u64) -> Self {
         let bounds = camera::default_bounds();
         let vp = Viewport::new(800.0, 600.0, 1.0);
-        let year = fragment.year.unwrap_or(LAST_YEAR);
+        // the model after 2025, asked for by the address or by its measuring
+        // run: the picture waits at the end of 2025 until its file is loaded
+        let model_wanted = fragment.model || test == Some(Test::Model);
+        let year = if model_wanted { LAST_YEAR } else { fragment.year.unwrap_or(LAST_YEAR).min(LAST_YEAR) };
         let core = MapCore {
             signals,
             show_perf,
@@ -578,6 +884,23 @@ impl MapHandle {
             fine_requested: false,
             sent_bar: None,
             ready_flagged: false,
+            seed,
+            grid_bytes: None,
+            shapes: [None, None],
+            highway_shapes: None,
+            selection: fragment.selection.clone(),
+            before_tap: None,
+            markers: Vec::new(),
+            markers_mask: 0,
+            model_wanted,
+            model_ready: false,
+            model_loading: false,
+            model_year_wanted: if model_wanted { fragment.year } else { None },
+            fade: 1.0,
+            fade_anim: None,
+            model_counts: None,
+            model_load: None,
+            context_lost: false,
         };
         let handle = MapHandle(Rc::new(Inner {
             core: RefCell::new(core),
@@ -586,6 +909,7 @@ impl MapHandle {
             url_timer: Cell::new(None),
             listeners: RefCell::new(Vec::new()),
             observer: RefCell::new(None),
+            reload: RefCell::new(None),
         }));
         let weak = Rc::downgrade(&handle.0);
         *handle.0.raf.borrow_mut() = Some(Closure::new(move |now: f64| {
@@ -646,6 +970,9 @@ impl MapHandle {
         if let Some(lines) = ui.perf {
             signals.perf.set(lines);
         }
+        if let Some(mask) = ui.markers {
+            signals.markers_shown.set(mask);
+        }
         if ui.fetch_fine {
             self.load_fine_outlines();
         }
@@ -697,7 +1024,14 @@ impl MapHandle {
             } else {
                 (Some(core.cam.centre_map()), Some(core.cam.scale))
             };
-            Fragment { year: Some(year_reached(core.t)), centre, scale, lang: Some(core.signals.lang.get_untracked()) }
+            Fragment {
+                year: Some(core.year()),
+                centre,
+                scale,
+                lang: Some(core.signals.lang.get_untracked()),
+                model: core.model_wanted,
+                selection: core.selection.clone(),
+            }
         };
         if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
             let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&fragment.format()));
@@ -706,16 +1040,25 @@ impl MapHandle {
 
     /// Restore a view from the address (on load, and when the address is edited).
     pub fn apply_fragment(&self, fragment: &Fragment) {
+        if self.0.core.borrow().model_wanted != fragment.model {
+            self.set_model(fragment.model);
+        }
         {
             let mut core = self.0.core.borrow_mut();
             if let Some(y) = fragment.year {
-                core.t = y as f64 + 1.0;
+                if core.model_wanted && !core.model_ready {
+                    core.model_year_wanted = Some(y);
+                } else {
+                    let (first, last) = core.year_range();
+                    core.t = y.clamp(first, last) as f64 + 1.0;
+                }
                 core.playing = false;
             }
             core.wanted = Some((fragment.centre, fragment.scale));
             core.zoom_anim = None;
             core.refit();
         }
+        self.select(fragment.selection.clone());
         self.request_frame();
     }
 
@@ -791,14 +1134,126 @@ impl MapHandle {
         }
         drop(listeners);
 
+        // the browser can take the WebGL context away (the graphics card
+        // was reset, the tab was long in the background) and give it back
+        let mut listeners = self.0.listeners.borrow_mut();
+        for (name, lost) in [("webglcontextlost", true), ("webglcontextrestored", false)] {
+            let handle = self.clone();
+            let closure: Closure<dyn FnMut(web_sys::Event)> = Closure::wrap(Box::new(move |ev: web_sys::Event| {
+                if lost {
+                    // without this the browser never restores the context
+                    ev.prevent_default();
+                    handle.on_context_lost();
+                } else {
+                    handle.on_context_restored();
+                }
+            }));
+            let _ = target.add_event_listener_with_callback(name, closure.as_ref().unchecked_ref());
+            listeners.push(closure);
+        }
+        drop(listeners);
+
         // the canvas can change size without the window doing so
         let handle = self.clone();
         let cb: Closure<dyn FnMut(JsValue)> = Closure::new(move |_| handle.on_resize());
         if let Ok(observer) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
             observer.observe(&canvas);
+            // the header too: when its height changes (in a narrow window the
+            // model's fixed line is a line longer than the longest status
+            // line; another language), the panels are measured again
+            if let Some(header) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("gmv-header")) {
+                observer.observe(&header);
+            }
             *self.0.observer.borrow_mut() = Some((observer, cb));
         }
+        self.watch_pixel_ratio();
         self.request_frame();
+    }
+
+    /// The device's pixels a CSS pixel can change without any change of size
+    /// (a window moved to another screen): a media query on the present
+    /// ratio tells when it no longer holds; the canvas is then fitted again
+    /// and a new query is set for the new ratio.
+    fn watch_pixel_ratio(&self) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let query = format!("(resolution: {}dppx)", window.device_pixel_ratio());
+        if let Ok(Some(list)) = window.match_media(&query) {
+            let handle = self.clone();
+            let cb = Closure::once_into_js(move |_: web_sys::Event| {
+                handle.on_resize();
+                handle.watch_pixel_ratio();
+            });
+            let options = web_sys::AddEventListenerOptions::new();
+            options.set_once(true);
+            let _ = list.add_event_listener_with_callback_and_add_event_listener_options("change", cb.unchecked_ref(), &options);
+        }
+    }
+
+    /// The WebGL context is gone: nothing can be drawn until it is restored.
+    fn on_context_lost(&self) {
+        let mut core = self.0.core.borrow_mut();
+        web_sys::console::warn_1(&JsValue::from_str("the WebGL context was lost"));
+        core.renderer = None;
+        core.context_lost = true;
+        core.playing = false;
+        core.zoom_anim = None;
+        core.script = None;
+    }
+
+    /// The WebGL context is back, empty: make the programs again and load
+    /// the data files again (the browser has them; the grid's bytes are kept).
+    fn on_context_restored(&self) {
+        let status = {
+            let mut guard = self.0.core.borrow_mut();
+            let core = &mut *guard;
+            let Some(canvas) = core.canvas.clone() else {
+                return;
+            };
+            match Renderer::new(&canvas) {
+                Ok(mut r) => {
+                    if let Some(values) = &core.values {
+                        set_class_colours(&mut r, values);
+                    }
+                    core.renderer = Some(r);
+                }
+                Err(e) => {
+                    web_sys::console::error_1(&JsValue::from_str(&format!("WebGL 2 after the context was restored: {e}")));
+                    return;
+                }
+            }
+            web_sys::console::log_1(&JsValue::from_str("the WebGL context was restored: loading the map again"));
+            core.context_lost = false;
+            core.have_outlines = false;
+            core.have_highways = false;
+            core.fine_requested = false;
+            // the leaving times of the model are gone with the context: the
+            // model waits, at the year it showed, until they are loaded again
+            if core.model_ready {
+                core.model_ready = false;
+                if core.model_wanted {
+                    core.model_year_wanted = Some(((core.t + 1e-9).floor() as i32 - 1).max(LAST_YEAR));
+                    core.t = BASE_T;
+                }
+                core.fade = 1.0;
+                core.fade_anim = None;
+            }
+            core.rebuild_highlight();
+            core.dirty = true;
+            core.model_status()
+        };
+        self.0.core.borrow().signals.model.set(status);
+        let reload = self.0.reload.borrow().clone();
+        if let Some(reload) = reload {
+            reload();
+        }
+        self.request_frame();
+    }
+
+    /// What loads the data files again after the WebGL context was restored.
+    pub fn set_reload(&self, reload: Rc<dyn Fn()>) {
+        *self.0.reload.borrow_mut() = Some(reload);
     }
 
     /// The strips of the window the panels cover, read from the page.
@@ -817,14 +1272,24 @@ impl MapHandle {
         let (Some(header), Some(legend), Some(controls)) = (rect("gmv-header"), rect("gmv-legend"), rect("gmv-controls")) else {
             return;
         };
+        let root = document.document_element().and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+        if let Some(root) = &root {
+            // where the header ends and the legend starts: the selection's
+            // panel and the markers' line are placed from them
+            let style = root.style();
+            let _ = style.set_property("--gmv-header-bottom", &format!("{}px", header.bottom()));
+            let _ = style.set_property("--gmv-legend-top", &format!("{}px", legend.top()));
+        }
         // a header that does not span the window is a side panel: the map's free box lies to its right
         let side = header.width() < 0.6 * w;
         let (left, top, bottom) = if side {
             (header.right().max(legend.right()), 0.0, h - controls.top())
         } else {
-            (0.0, header.bottom(), h - legend.top().min(controls.top()))
+            // in a narrow window the markers' line lies under the header (its height does not change)
+            let markers = rect("gmv-markers").map(|r| r.bottom()).unwrap_or(0.0);
+            (0.0, header.bottom().max(markers), h - legend.top().min(controls.top()))
         };
-        if let Some(root) = document.document_element().and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
+        if let Some(root) = &root {
             let style = root.style();
             let _ = style.set_property("--gmv-left", &format!("{left}px"));
             let _ = style.set_property("--gmv-top", &format!("{top}px"));
@@ -855,6 +1320,8 @@ impl MapHandle {
     fn on_pointer(&self, ev: &PointerEvent) {
         let (x, y, id) = (ev.offset_x() as f64, ev.offset_y() as f64, ev.pointer_id());
         let mut zoom_at = None;
+        let mut tap_at = None;
+        let mut give_back = None;
         {
             let mut guard = self.0.core.borrow_mut();
             let core = &mut *guard;
@@ -905,12 +1372,23 @@ impl MapHandle {
                     if ev.type_() == "pointerup" {
                         if let Some(press) = press {
                             let now = now_ms();
-                            if press.moved < TAP_MOVE_PX && now - press.at_ms < DOUBLE_TAP_MS {
+                            if press.moved < TAP_MOVE_PX {
+                                // a tap: a press and release that hardly moved
+                                let quick = now - press.at_ms < DOUBLE_TAP_MS;
                                 match core.last_tap.take() {
-                                    Some((at, tx, ty)) if now - at < DOUBLE_TAP_MS && (tx - press.x).abs() + (ty - press.y).abs() < DOUBLE_TAP_PX => {
+                                    Some((at, tx, ty)) if quick && now - at < DOUBLE_TAP_MS && (tx - press.x).abs() + (ty - press.y).abs() < DOUBLE_TAP_PX => {
+                                        // the second tap of a double tap: zoom, and
+                                        // give back what the first tap had selected over
                                         zoom_at = Some((press.x, press.y));
+                                        give_back = core.before_tap.take();
                                     }
-                                    _ => core.last_tap = Some((now, press.x, press.y)),
+                                    _ => {
+                                        if quick {
+                                            core.last_tap = Some((now, press.x, press.y));
+                                        }
+                                        core.before_tap = Some(core.selection.clone());
+                                        tap_at = Some((press.x, press.y));
+                                    }
                                 }
                             }
                         }
@@ -918,10 +1396,57 @@ impl MapHandle {
                 }
             }
         }
+        if let Some((sx, sy)) = tap_at {
+            self.tap(sx, sy);
+        }
+        if let Some(selection) = give_back {
+            self.select(selection);
+        }
         if let Some((sx, sy)) = zoom_at {
             self.zoom_step(sx, sy, 1.0 / ZOOM_STEP);
         }
         self.after_gesture();
+    }
+
+    // ------------------------------------------------------------ the selection
+
+    /// A tap on the map: an autoroute piece open at the year shown, if the
+    /// tap is on its line; otherwise the municipality that holds the point;
+    /// outside the 82, nothing (and the panel closes). Only a name or an
+    /// identifier comes out of this: never a count of the dots near the tap.
+    fn tap(&self, sx: f64, sy: f64) {
+        let selection = {
+            let core = self.0.core.borrow();
+            let (wx, wy) = core.cam.screen_to_world(&core.vp, sx, sy);
+            let piece = core
+                .highway_shapes
+                .as_ref()
+                .and_then(|h| h.hit(wx, wy, select::highway_tolerance_m(core.cam.scale), core.year()))
+                .map(|p| Selection::Highway(p.id.clone()));
+            piece.or_else(|| {
+                let (x, y) = camera::from_world(wx, wy);
+                core.shapes_in_use().and_then(|s| s.hit(x, y)).map(|m| Selection::Municipality(m.code.clone()))
+            })
+        };
+        self.select(selection);
+    }
+
+    /// Select a municipality or an autoroute piece, or nothing (the panel
+    /// closes).
+    pub fn select(&self, selection: Option<Selection>) {
+        let signals = {
+            let mut core = self.0.core.borrow_mut();
+            if core.selection == selection {
+                return;
+            }
+            core.selection = selection.clone();
+            core.rebuild_highlight();
+            core.dirty = true;
+            core.signals
+        };
+        signals.selection.set(selection);
+        self.request_frame();
+        self.schedule_address();
     }
 
     fn on_wheel(&self, ev: &WheelEvent) {
@@ -976,7 +1501,8 @@ impl MapHandle {
             if core.script.is_some() {
                 return;
             }
-            core.t = year.clamp(FIRST_YEAR, LAST_YEAR) as f64 + 1.0;
+            let (first, last) = core.year_range();
+            core.t = year.clamp(first, last) as f64 + 1.0;
             core.playing = false;
             core.dirty = true;
         }
@@ -985,7 +1511,7 @@ impl MapHandle {
     }
 
     pub fn step_year(&self, by: i32) {
-        let year = year_reached(self.0.core.borrow().t);
+        let year = self.0.core.borrow().year();
         self.set_year(year + by);
     }
 
@@ -996,14 +1522,19 @@ impl MapHandle {
             if core.script.is_some() {
                 return;
             }
+            let (first, last) = core.year_range();
+            if first == last {
+                // the model after 2025 is still loading: there is nothing to play
+                return;
+            }
             if core.playing {
                 core.playing = false;
                 // a pause completes the year in progress: the picture is then
                 // exactly a year end, the one the header names
-                core.t = (core.t - 1e-9).ceil().min(LAST_YEAR as f64 + 1.0);
+                core.t = (core.t - 1e-9).ceil().min(last as f64 + 1.0);
             } else {
-                if core.t >= LAST_YEAR as f64 + 1.0 {
-                    core.t = FIRST_YEAR as f64 + 1.0;
+                if core.t >= last as f64 + 1.0 {
+                    core.t = first as f64 + 1.0;
                 }
                 core.playing = true;
                 // the first frame of play starts the clock
@@ -1021,16 +1552,214 @@ impl MapHandle {
         {
             let mut core = self.0.core.borrow_mut();
             if let Some(r) = &mut core.renderer {
-                // the classes' colours as the data file gives them
-                for (i, name) in values.fuel.class_order.iter().take(3).enumerate() {
-                    if let Some(c) = values.fuel.classes.get(name).and_then(|c| crate::data::types::parse_hex_colour(&c.colour)) {
-                        r.class_colours[i] = c;
-                    }
-                }
+                set_class_colours(r, &values);
             }
             core.values = Some(values);
+            core.start_script_if_ready();
         }
         self.touch();
+    }
+
+    /// The windows of the markers: the map tells the page which are listed
+    /// at the time shown.
+    pub fn set_markers(&self, markers: &Markers) {
+        self.0.core.borrow_mut().markers = markers.markers.iter().map(|m| (m.start, m.end)).collect();
+        self.touch();
+    }
+
+    /// The municipalities' outlines of one level, for taps and for the
+    /// selection's lines.
+    pub fn set_shapes(&self, shapes: Shapes) {
+        {
+            let mut core = self.0.core.borrow_mut();
+            let level = usize::from(shapes.fine);
+            core.shapes[level] = Some(shapes);
+            if core.selection.is_some() {
+                core.rebuild_highlight();
+            }
+        }
+        self.touch();
+    }
+
+    // ------------------------------------------------------------ the model after 2025
+
+    /// Switch the model after 2025 on or off. On: the picture goes to the
+    /// end of 2025 and the model's file is fetched if it has not been (never
+    /// before); once its leaving times are on the graphics card, the dots
+    /// that are not in the model's picture fade out and the years run to the
+    /// model's last. Off: back to the end of 2025 as it was.
+    pub fn set_model(&self, on: bool) {
+        let (signals, status, load) = {
+            let mut guard = self.0.core.borrow_mut();
+            let core = &mut *guard;
+            if core.script.is_some() || core.model_wanted == on {
+                return;
+            }
+            core.model_wanted = on;
+            core.playing = false;
+            core.t = BASE_T;
+            core.model_year_wanted = None;
+            if core.model_ready {
+                core.fade_anim = Some(FadeAnim { start_ms: None, from: core.fade, to: if on { 0.0 } else { 1.0 } });
+            } else {
+                core.fade = 1.0;
+                core.fade_anim = None;
+            }
+            core.dirty = true;
+            (core.signals, core.model_status(), on && !core.model_ready)
+        };
+        signals.model.set(status);
+        signals.year.set(LAST_YEAR);
+        if load {
+            self.load_model();
+        }
+        self.request_frame();
+        self.schedule_address();
+    }
+
+    /// Fetch the model's file and bring its leaving times to the graphics
+    /// card, step by step, letting the page breathe between the steps. Waits
+    /// for the dots: `set_dots` calls it again.
+    fn load_model(&self) {
+        let (bytes, seed, tile_first) = {
+            let mut core = self.0.core.borrow_mut();
+            if core.model_loading || core.model_ready || !core.model_wanted {
+                return;
+            }
+            let (Some(bytes), Some(tile_first)) = (core.grid_bytes.clone(), core.renderer.as_ref().and_then(|r| r.dots.as_ref()).map(|d| d.tile_first().to_vec())) else {
+                return;
+            };
+            core.model_loading = true;
+            (bytes, core.seed, tile_first)
+        };
+        let handle = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            use crate::data::loader::{breathe, fetch_bytes, MODEL};
+            use crate::data::{grid, model};
+            let result: Result<(), String> = async {
+                let mut times = ModelTimes::default();
+                let t = now_ms();
+                let gz = fetch_bytes(MODEL).await?;
+                times.fetch = now_ms() - t;
+                times.gz_bytes = gz.len();
+                breathe().await;
+
+                let t = now_ms();
+                // a server that declares the file's compression has the browser expand it
+                let raw = if gz.starts_with(b"GMVM") { gz } else { grid::gunzip(&gz)? };
+                times.raw_bytes = raw.len();
+                let the_model = model::decode(&raw)?;
+                drop(raw);
+                times.decode = now_ms() - t;
+                breathe().await;
+
+                // the lives of the grid again (they are not kept in memory)
+                let t = now_ms();
+                let grid_raw = if bytes.starts_with(b"GMVG") { bytes.as_ref().clone() } else { grid::gunzip(&bytes)? };
+                if !the_model.names_grid(&grid_raw) {
+                    return Err("the model file was not built for this grid file (CRC-32)".into());
+                }
+                breathe().await;
+                let the_grid = grid::decode(&grid_raw)?;
+                drop(grid_raw);
+                times.grid = now_ms() - t;
+                breathe().await;
+
+                let t = now_ms();
+                let leave = dots::leaving_times(&the_grid, &the_model, seed, &tile_first)?;
+                let counts: Vec<u64> = the_model.remaining_by_year().iter().map(|c| c.iter().sum()).collect();
+                drop(the_grid);
+                drop(the_model);
+                times.pair = now_ms() - t;
+                times.leave_bytes = std::mem::size_of_val(leave.as_slice());
+                breathe().await;
+
+                let t = now_ms();
+                handle.install_leaving_times(&leave)?;
+                times.upload = now_ms() - t;
+                drop(leave);
+                handle.model_loaded(counts, times);
+                Ok(())
+            }
+            .await;
+            if let Err(e) = result {
+                handle.model_failed(&e);
+            }
+        });
+    }
+
+    fn install_leaving_times(&self, leave: &[u16]) -> Result<(), String> {
+        let mut guard = self.0.core.borrow_mut();
+        let r = guard.renderer.as_mut().ok_or("no WebGL 2 context")?;
+        let layer = r.dots.as_mut().ok_or("the dots are not on the graphics card")?;
+        layer.set_leaving_times(&r.gl, leave)?;
+        r.gl.finish();
+        Ok(())
+    }
+
+    fn model_loaded(&self, counts: Vec<u64>, times: ModelTimes) {
+        let json = serde_json::json!({
+            "model_load_ms": { "fetch": times.fetch.round(), "expand_and_decode": times.decode.round(), "grid_again": times.grid.round(), "pair": times.pair.round(), "upload": times.upload.round() },
+            "model_bytes_gzip": times.gz_bytes,
+            "model_bytes_expanded": times.raw_bytes,
+            "leaving_times_bytes": times.leave_bytes,
+            "wasm_memory_bytes": wasm_memory_bytes(),
+        })
+        .to_string();
+        web_sys::console::log_1(&JsValue::from_str(&json));
+        set_global("gmvModel", &JsValue::from_str(&json));
+        let (signals, status) = {
+            let mut guard = self.0.core.borrow_mut();
+            let core = &mut *guard;
+            core.model_loading = false;
+            core.model_ready = true;
+            core.model_counts = Some(counts);
+            core.model_load = Some(times);
+            if core.model_wanted {
+                // the dots that are not in the model's picture now fade out
+                core.fade_anim = Some(FadeAnim { start_ms: None, from: core.fade, to: 0.0 });
+            }
+            core.start_script_if_ready();
+            core.dirty = true;
+            (core.signals, core.model_status())
+        };
+        signals.model.set(status);
+        self.request_frame();
+        self.schedule_address();
+    }
+
+    fn model_failed(&self, error: &str) {
+        web_sys::console::error_1(&JsValue::from_str(&format!("the model after 2025: {error}")));
+        let (signals, wanted) = {
+            let mut core = self.0.core.borrow_mut();
+            core.model_loading = false;
+            let wanted = core.model_wanted;
+            core.model_wanted = false;
+            core.model_year_wanted = None;
+            core.t = BASE_T;
+            core.fade = 1.0;
+            core.dirty = true;
+            (core.signals, wanted)
+        };
+        if wanted {
+            signals.model.set(ModelStatus::Failed);
+        }
+        self.request_frame();
+        self.schedule_address();
+    }
+
+    /// The seed of the dots, and the grid file's bytes if they were fetched
+    /// already.
+    pub fn seed(&self) -> u64 {
+        self.0.core.borrow().seed
+    }
+
+    pub fn grid_bytes(&self) -> Option<Rc<Vec<u8>>> {
+        self.0.core.borrow().grid_bytes.clone()
+    }
+
+    pub fn set_grid_bytes(&self, bytes: Rc<Vec<u8>>) {
+        self.0.core.borrow_mut().grid_bytes = Some(bytes);
     }
 
     /// Fetch the detailed outlines and prepare them a slice at a time, so
@@ -1053,6 +1782,7 @@ impl MapHandle {
             };
             let parse = now_ms() - t1;
             drop(bytes);
+            let shapes = Shapes::from_outlines(&outlines);
             let mut builder = LevelBuilder::new(outlines);
             loop {
                 breathe().await;
@@ -1064,6 +1794,7 @@ impl MapHandle {
             breathe().await;
             let t2 = now_ms();
             handle.install_level(builder);
+            handle.set_shapes(shapes);
             handle.note(format!(
                 "fine outlines: fetch {fetch:.0} ms, parse {parse:.0} ms, triangles {:.0} ms in {} slices (longest {:.0} ms), upload {:.0} ms",
                 stats.total_ms,
@@ -1118,6 +1849,10 @@ impl MapHandle {
                     web_sys::console::error_1(&JsValue::from_str(&e));
                 }
             }
+            core.highway_shapes = Some(HighwayShapes::from_highways(highways));
+            if matches!(core.selection, Some(Selection::Highway(_))) {
+                core.rebuild_highlight();
+            }
             core.have_highways = true;
             core.start_script_if_ready();
         }
@@ -1140,6 +1875,8 @@ impl MapHandle {
         }
         let ms = now_ms() - t0;
         self.touch();
+        // the model after 2025 was asked for before the dots were there
+        self.load_model();
         Ok(ms)
     }
 
@@ -1169,6 +1906,15 @@ impl MapHandle {
 
     pub fn has_renderer(&self) -> bool {
         self.0.core.borrow().renderer.is_some()
+    }
+}
+
+/// The classes' colours as the data file gives them.
+fn set_class_colours(r: &mut Renderer, values: &Values) {
+    for (i, name) in values.fuel.class_order.iter().take(3).enumerate() {
+        if let Some(c) = values.fuel.classes.get(name).and_then(|c| crate::data::types::parse_hex_colour(&c.colour)) {
+            r.class_colours[i] = c;
+        }
     }
 }
 

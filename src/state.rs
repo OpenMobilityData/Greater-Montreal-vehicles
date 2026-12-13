@@ -1,17 +1,48 @@
 //! What the page shows: the signals the components read, the options of the
 //! address (`?seed=`, `?fps=1`, `?test=`) and the view kept in its fragment
-//! (`#y=1958&x=297822,5041878&z=1.77&lang=en`).
+//! (`#y=1958&x=297822,5041878&z=1.77&lang=en&sel=66023`; with the model after
+//! 2025 switched on, `#y=2047&m=1`).
 
 use std::sync::Arc;
 
 use leptos::prelude::*;
 
-use crate::data::types::Values;
+use crate::data::types::{Highways, Markers, Values};
 use crate::i18n::Lang;
 use crate::map::MapHandle;
 
 pub const FIRST_YEAR: i32 = 1899;
 pub const LAST_YEAR: i32 = 2025;
+/// The address is not asked for a year beyond this (the last year of the
+/// model after 2025 comes from the data file; the map keeps to it).
+const MAX_ADDRESS_YEAR: i32 = 2200;
+
+/// What a tap on the map selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    /// One of the 82 municipalities, by its code.
+    Municipality(String),
+    /// An autoroute piece, by its identifier.
+    Highway(String),
+}
+
+/// The model after 2025: a separate mode, off by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelStatus {
+    Off,
+    /// Switched on; its file is on its way to the graphics card.
+    Loading,
+    On,
+    /// Switched on, but its file could not be loaded: the mode is off again.
+    Failed,
+}
+
+impl ModelStatus {
+    /// The switch is on (the fixed line of the model is on screen).
+    pub fn switched_on(self) -> bool {
+        matches!(self, ModelStatus::Loading | ModelStatus::On)
+    }
+}
 
 /// Where the dot grid is on its way to the graphics card.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +66,9 @@ pub enum Test {
     Sweep,
     /// At the end of 2025: zoom in to the closest view, pan 5 km, zoom out.
     Zoom,
+    /// With the model after 2025 switched on: T from 2026 to 2067 and back,
+    /// over 10 seconds.
+    Model,
 }
 
 /// The options of the address's query.
@@ -44,7 +78,7 @@ pub struct Params {
     pub seed: Option<u64>,
     /// `?fps=1`: the overlay of frame times and counts.
     pub fps: bool,
-    /// `?test=sweep` or `?test=zoom`.
+    /// `?test=sweep`, `?test=zoom` or `?test=model`.
     pub test: Option<Test>,
 }
 
@@ -59,6 +93,7 @@ impl Params {
                     p.test = match value {
                         "sweep" => Some(Test::Sweep),
                         "zoom" => Some(Test::Zoom),
+                        "model" => Some(Test::Model),
                         _ => None,
                     }
                 }
@@ -85,6 +120,11 @@ pub struct Fragment {
     /// `z`: the scale, in metres a CSS pixel.
     pub scale: Option<f64>,
     pub lang: Option<Lang>,
+    /// `m=1`: the model after 2025 is switched on (`y` then runs to its last year).
+    pub model: bool,
+    /// `sel`: the code of the selected municipality, or `hw`: the identifier
+    /// of the selected autoroute piece.
+    pub selection: Option<Selection>,
 }
 
 impl Fragment {
@@ -92,14 +132,21 @@ impl Fragment {
         let mut f = Fragment::default();
         for (key, value) in pairs(fragment.trim_start_matches('#')) {
             match key {
-                "y" => f.year = value.parse().ok().filter(|y| (FIRST_YEAR..=LAST_YEAR).contains(y)),
+                "y" => f.year = value.parse().ok().filter(|y| (FIRST_YEAR..=MAX_ADDRESS_YEAR).contains(y)),
                 "x" => {
                     f.centre = value.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?))).filter(|(a, b)| a.is_finite() && b.is_finite())
                 }
                 "z" => f.scale = value.parse::<f64>().ok().filter(|z| z.is_finite() && *z > 0.0),
                 "lang" => f.lang = Lang::from_code(value),
+                "m" => f.model = value == "1",
+                "sel" if is_identifier(value) => f.selection = Some(Selection::Municipality(value.to_string())),
+                "hw" if is_identifier(value) => f.selection = Some(Selection::Highway(value.to_string())),
                 _ => {}
             }
+        }
+        if !f.model {
+            // without the model the picture ends with the record's last year
+            f.year = f.year.map(|y| y.min(LAST_YEAR));
         }
         f
     }
@@ -123,8 +170,21 @@ impl Fragment {
         if let Some(l) = self.lang {
             parts.push(format!("lang={}", l.code()));
         }
+        if self.model {
+            parts.push("m=1".to_string());
+        }
+        match &self.selection {
+            Some(Selection::Municipality(code)) => parts.push(format!("sel={code}")),
+            Some(Selection::Highway(id)) => parts.push(format!("hw={id}")),
+            None => {}
+        }
         format!("#{}", parts.join("&"))
     }
+}
+
+/// A municipal code or a piece identifier: a few letters and digits.
+fn is_identifier(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 12 && s.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 fn pairs(s: &str) -> impl Iterator<Item = (&str, &str)> {
@@ -147,6 +207,17 @@ pub struct AppState {
     pub scale_bar: RwSignal<ScaleBar>,
     /// The lines of the measuring overlay (`?fps=1`, `?test=`).
     pub perf: RwSignal<Vec<PerfLine>>,
+    /// `highways.json` and `markers.json`, once loaded (their texts).
+    pub highways: RwSignal<Option<Arc<Highways>>>,
+    pub markers: RwSignal<Option<Arc<Markers>>>,
+    /// The markers listed at the time shown: bit `i` for marker `i`.
+    pub markers_shown: RwSignal<u64>,
+    /// In a narrow window: the whole list of the markers shown is open.
+    pub markers_open: RwSignal<bool>,
+    /// What a tap on the map selected.
+    pub selection: RwSignal<Option<Selection>>,
+    /// The model after 2025.
+    pub model: RwSignal<ModelStatus>,
     pub params: StoredValue<Params>,
     /// The map itself (the camera, the time, the graphics card's buffers).
     pub map: StoredValue<MapHandle, LocalStorage>,
@@ -169,6 +240,7 @@ mod tests {
         assert_eq!(p, Params { seed: Some(1), fps: true, test: None });
         assert_eq!(Params::parse("?test=sweep").test, Some(Test::Sweep));
         assert_eq!(Params::parse("?test=zoom&seed=7").test, Some(Test::Zoom));
+        assert_eq!(Params::parse("?test=model").test, Some(Test::Model));
         assert_eq!(Params::parse(""), Params::default());
     }
 
@@ -182,5 +254,18 @@ mod tests {
         assert_eq!(f.format(), "#y=1958&x=297822,5041878&z=1.77&lang=en");
         assert_eq!(Fragment::parse("#y=1700&z=-3&x=abc"), Fragment::default());
         assert_eq!(Fragment::parse(""), Fragment::default());
+        // a selection, and the model after 2025
+        let f = Fragment::parse("#y=2016&lang=en&sel=66092");
+        assert_eq!(f.selection, Some(Selection::Municipality("66092".into())));
+        assert_eq!(f.format(), "#y=2016&lang=en&sel=66092");
+        let f = Fragment::parse("#y=1970&hw=P045");
+        assert_eq!(f.selection, Some(Selection::Highway("P045".into())));
+        assert_eq!(f.format(), "#y=1970&hw=P045");
+        let f = Fragment::parse("#y=2047&lang=en&m=1");
+        assert_eq!((f.year, f.model), (Some(2047), true));
+        assert_eq!(f.format(), "#y=2047&lang=en&m=1");
+        // a year after the record's last without the model: the last year
+        assert_eq!(Fragment::parse("#y=2047").year, Some(LAST_YEAR));
+        assert_eq!(Fragment::parse("#sel=<script>&hw=").selection, None);
     }
 }

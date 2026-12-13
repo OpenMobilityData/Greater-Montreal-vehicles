@@ -101,6 +101,39 @@ pub struct T {
     pub no_webgl: &'static str,
     /// The name of the map, for screen readers.
     pub map_label: &'static str,
+
+    // The panel of a selection (a tap on the map)
+    /// Between the whole part and the decimals of a number.
+    pub decimal: &'static str,
+    pub close: &'static str,
+    pub municipality: &'static str,
+    pub autoroute_piece: &'static str,
+    pub route_numbers: &'static str,
+    pub year_opened: &'static str,
+    pub source_of_year: &'static str,
+    pub status: &'static str,
+    pub source: &'static str,
+    /// Where the public table has no count for a municipality in a year.
+    pub no_count_this_year: &'static str,
+    /// Before the first and last year of the counts by municipality:
+    /// « counts by municipality exist only for 2011–2024 ».
+    pub counts_by_municipality_only_for: &'static str,
+    /// The name of the panel, for screen readers.
+    pub selection: &'static str,
+
+    // The markers
+    /// The name of the markers' panel, for screen readers.
+    pub markers: &'static str,
+    /// The button that opens the whole list in a narrow window.
+    pub all_markers: &'static str,
+
+    // The model after 2025
+    /// The switch of the mode.
+    pub model_switch: &'static str,
+    /// Under the number of the header in the mode.
+    pub model_count_label: &'static str,
+    pub loading_model: &'static str,
+    pub model_failed: &'static str,
 }
 
 pub const EN: T = T {
@@ -123,11 +156,43 @@ pub const EN: T = T {
     dots_failed: "The dots could not be loaded.",
     no_webgl: "This browser cannot draw the map (WebGL 2 is not available).",
     map_label: "Map of the 82 municipalities",
+    decimal: ".",
+    close: "Close",
+    municipality: "Municipality",
+    autoroute_piece: "Autoroute piece",
+    route_numbers: "Route numbers",
+    year_opened: "Year opened",
+    source_of_year: "Source of the year",
+    status: "Status",
+    source: "Source",
+    no_count_this_year: "no count in the public table for this year",
+    counts_by_municipality_only_for: "counts by municipality exist only for",
+    selection: "Selection",
+    markers: "Markers",
+    all_markers: "All the markers of this time",
+    model_switch: "After 2025: a model",
+    model_count_label: "dots in the model’s picture",
+    loading_model: "Loading the model…",
+    model_failed: "The model could not be loaded.",
 };
 
 /// French: not written yet. Every field falls back to English, except the
 /// name of the other language on the switch.
 pub const FR: T = T { switch_language: "English", ..EN };
+
+/// A decimal number as the data file writes it (`4482.4897`, `55260.0`):
+/// the whole part in groups of three digits, the decimals unchanged.
+pub fn group_decimal(x: f64, separator: &str, decimal: &str) -> String {
+    // the shortest digits that give the number back: those of the file
+    let text = format!("{x:?}");
+    if !x.is_finite() || text.contains('e') {
+        return text;
+    }
+    match text.split_once('.') {
+        Some((whole, fraction)) => format!("{}{decimal}{fraction}", group_digits(whole.parse().unwrap_or(0), separator)),
+        None => text,
+    }
+}
 
 /// A whole number with its groups of three digits.
 pub fn group_digits(n: i64, separator: &str) -> String {
@@ -156,6 +221,10 @@ mod tests {
         assert_eq!(group_digits(1000, ","), "1,000");
         assert_eq!(group_digits(2_577_078, ","), "2,577,078");
         assert_eq!(group_digits(2_577_078, "\u{a0}"), "2\u{a0}577\u{a0}078");
+        assert_eq!(group_decimal(4482.4897, ",", "."), "4,482.4897");
+        assert_eq!(group_decimal(55260.0, ",", "."), "55,260.0");
+        assert_eq!(group_decimal(0.0014, ",", "."), "0.0014");
+        assert_eq!(group_decimal(895833.221, "\u{a0}", ","), "895\u{a0}833,221");
     }
 
     #[test]

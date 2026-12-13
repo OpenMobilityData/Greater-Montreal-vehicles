@@ -10,7 +10,10 @@ pub const VALUES: &str = "data/values.json";
 pub const OUTLINES: &str = "data/outlines.json";
 pub const OUTLINES_FINE: &str = "data/outlines_fine.json";
 pub const HIGHWAYS: &str = "data/highways.json";
+pub const MARKERS: &str = "data/markers.json";
 pub const GRID: &str = "data/grid.bin.gz";
+/// The model after 2025: fetched only when its mode is switched on.
+pub const MODEL: &str = "data/model_2026_2066.bin.gz";
 
 fn js_error(e: JsValue) -> String {
     e.as_string().or_else(|| js_sys::Error::from(e).message().as_string()).unwrap_or_else(|| "error".into())

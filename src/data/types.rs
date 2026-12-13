@@ -13,7 +13,10 @@ pub struct Values {
     pub signature: String,
     pub territories: Territories,
     pub by_year: ByYear,
+    pub municipalities: Municipalities,
+    pub by_municipality: ByMunicipality,
     pub fuel: Fuel,
+    pub model_after_2025: ModelAfter,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -28,6 +31,8 @@ pub struct Territories {
 pub struct ByYear {
     /// What the numbers are, in the words of the data file.
     pub what: String,
+    /// The same in a few words, for the app to show as it is.
+    pub what_short: String,
     pub years: Vec<i32>,
     pub island: Series,
     pub laval: Series,
@@ -41,6 +46,52 @@ pub struct Series {
     pub territory: String,
     pub values: Vec<i64>,
     pub status: Vec<String>,
+    pub source: String,
+}
+
+/// The list of the 82 municipalities.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Municipalities {
+    pub list: Vec<MunicipalityInfo>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MunicipalityInfo {
+    pub code: String,
+    pub name: String,
+    /// `island`, `laval` or `ring`.
+    pub part: String,
+}
+
+/// All vehicles by municipality, for the years the public table covers.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ByMunicipality {
+    pub what: String,
+    pub source: String,
+    pub years: Vec<i32>,
+    /// By municipal code; `None` where the table has no row for the year.
+    pub values: HashMap<String, Vec<Option<i64>>>,
+}
+
+/// The model after 2025: kept apart from the values of 1899–2025.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModelAfter {
+    pub what: String,
+    pub territory: String,
+    /// The sentence shown wherever the model's numbers are shown.
+    pub fixed_line: String,
+    pub dots_in_the_picture: ModelDots,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModelDots {
+    pub years: Vec<i32>,
+    /// The number in the model's picture at the end of each year.
+    pub remaining: Vec<i64>,
+    pub remaining_other: Vec<i64>,
+    pub remaining_hybrid: Vec<i64>,
+    pub remaining_bev: Vec<i64>,
+    pub leaving_age40_at_start: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -52,10 +103,27 @@ pub struct StatusWording {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Fuel {
     pub what: String,
+    /// The data file's words on the years without fuel classes.
+    pub before_2011_note: String,
     pub class_order: Vec<String>,
     pub classes: HashMap<String, FuelClass>,
     pub years: Vec<i32>,
+    /// The table's status code of each year.
+    pub status: Vec<String>,
     pub periods: Vec<FuelPeriod>,
+    /// By municipal code.
+    pub by_municipality: HashMap<String, FuelCounts>,
+    pub by_municipality_source: String,
+    /// By part (`island`, `laval`, `ring`, `all82`).
+    pub by_part: HashMap<String, FuelCounts>,
+    pub by_part_source: String,
+}
+
+/// Vehicles by fuel class (expected counts: decimal numbers), by class name,
+/// parallel to `Fuel::years`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct FuelCounts {
+    pub vehicles: HashMap<String, Vec<f64>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -68,6 +136,8 @@ pub struct FuelClass {
 pub struct FuelPeriod {
     pub from: i32,
     pub to: i32,
+    /// The status code of `Fuel::status` these years carry.
+    pub status_in_table: String,
     /// The line the video shows on its frames during these years.
     pub line_on_the_frame: String,
 }
@@ -95,28 +165,105 @@ impl Values {
         self.index(year).and_then(|i| self.by_year.status_wording.wording.get(i)).map(String::as_str)
     }
 
-    /// What the numbers by year count, in the data file's own words: the
-    /// start of its sentence, up to « at the end of the year ».
-    pub fn what_is_counted(&self) -> &str {
-        let what = self.by_year.what.as_str();
-        what.split(" at the end of the year").next().unwrap_or(what)
-    }
-
-    /// The data file's own words on the years without fuel classes: the last
-    /// clause of its sentence on the classes.
-    pub fn no_fuel_clause(&self) -> &str {
-        let what = self.fuel.what.as_str();
-        what.rsplit("; ").next().unwrap_or(what)
-    }
-
     /// The first year for which the data give fuel classes.
     pub fn first_fuel_year(&self) -> i32 {
         self.fuel.years.first().copied().unwrap_or(2011)
     }
 
-    /// The video's line about the fuel classes for `year`, if it has one.
+    /// The video's line about the fuel classes for `year`, if it has one:
+    /// the line of the period that carries the year's status code.
     pub fn fuel_line(&self, year: i32) -> Option<&str> {
-        self.fuel.periods.iter().find(|p| p.from <= year && year <= p.to).map(|p| p.line_on_the_frame.as_str())
+        let i = self.fuel.years.iter().position(|&y| y == year)?;
+        let status = self.fuel.status.get(i)?;
+        self.fuel.periods.iter().find(|p| &p.status_in_table == status && p.from <= year && year <= p.to).map(|p| p.line_on_the_frame.as_str())
+    }
+
+    /// The last year for which the data give fuel classes.
+    pub fn last_fuel_year(&self) -> i32 {
+        self.fuel.years.last().copied().unwrap_or(2025)
+    }
+
+    /// The vehicles of each fuel class, in the order of `fuel.class_order`,
+    /// for a municipality (`Ok(code)`) or a part (`Err(part)`) at the end of
+    /// `year`: (the class's name in the legend, its colour, the count).
+    pub fn fuel_counts(&self, unit: Result<&str, &str>, year: i32) -> Option<Vec<(&str, &str, f64)>> {
+        let i = self.fuel.years.iter().position(|&y| y == year)?;
+        let counts = match unit {
+            Ok(code) => self.fuel.by_municipality.get(code)?,
+            Err(part) => self.fuel.by_part.get(part)?,
+        };
+        let mut out = Vec::with_capacity(self.fuel.class_order.len());
+        for name in &self.fuel.class_order {
+            let class = self.fuel.classes.get(name)?;
+            out.push((class.legend.as_str(), class.colour.as_str(), *counts.vehicles.get(name)?.get(i)?));
+        }
+        Some(out)
+    }
+
+    /// One of the 82 municipalities, by its code.
+    pub fn municipality(&self, code: &str) -> Option<&MunicipalityInfo> {
+        self.municipalities.list.iter().find(|m| m.code == code)
+    }
+
+    /// The series of a part (`island`, `laval`, `ring`) or of the 82 together.
+    pub fn part_series(&self, part: &str) -> Option<&Series> {
+        match part {
+            "island" => Some(&self.by_year.island),
+            "laval" => Some(&self.by_year.laval),
+            "ring" => Some(&self.by_year.ring),
+            "all82" => Some(&self.by_year.all82),
+            _ => None,
+        }
+    }
+
+    /// The value and the status of a part at the end of `year`.
+    pub fn part_value(&self, part: &str, year: i32) -> Option<(i64, &str)> {
+        let i = self.index(year)?;
+        let s = self.part_series(part)?;
+        Some((*s.values.get(i)?, s.status.get(i)?.as_str()))
+    }
+
+    /// The first and the last year of the counts by municipality.
+    pub fn municipal_years(&self) -> Option<(i32, i32)> {
+        Some((*self.by_municipality.years.first()?, *self.by_municipality.years.last()?))
+    }
+
+    /// Whether `year` is one of the years of the counts by municipality.
+    pub fn is_municipal_year(&self, year: i32) -> bool {
+        self.by_municipality.years.contains(&year)
+    }
+
+    /// A municipality's count at the end of `year`: `None` when the year is
+    /// not one of the table's, or the table has no row for it.
+    pub fn municipal_count(&self, code: &str, year: i32) -> Option<i64> {
+        let i = self.by_municipality.years.iter().position(|&y| y == year)?;
+        self.by_municipality.values.get(code)?.get(i).copied().flatten()
+    }
+
+    /// The first and the last year end of the model after 2025.
+    pub fn model_years(&self) -> Option<(i32, i32)> {
+        let y = &self.model_after_2025.dots_in_the_picture.years;
+        Some((*y.first()?, *y.last()?))
+    }
+
+    /// The number of dots in the model's picture at the end of `year`.
+    pub fn model_remaining(&self, year: i32) -> Option<i64> {
+        let d = &self.model_after_2025.dots_in_the_picture;
+        d.years.iter().position(|&y| y == year).and_then(|i| d.remaining.get(i).copied())
+    }
+
+    /// The number of dots in the model's picture at display time `t` (the end
+    /// of the year Y is Y + 1), between year ends by a straight line: used
+    /// only to set the opacity of the dots, never shown.
+    pub fn model_dots_at(&self, t: f64) -> f64 {
+        let d = &self.model_after_2025.dots_in_the_picture;
+        let (Some(&first), false) = (d.years.first(), d.remaining.is_empty()) else {
+            return 0.0;
+        };
+        let pos = (t - (first as f64 + 1.0)).clamp(0.0, (d.remaining.len() - 1) as f64);
+        let i = pos.floor() as usize;
+        let j = (i + 1).min(d.remaining.len() - 1);
+        d.remaining[i] as f64 + (d.remaining[j] - d.remaining[i]) as f64 * (pos - i as f64)
     }
 
     /// The number of living dots at display time `t` (the end of the year Y is
@@ -187,9 +334,74 @@ pub struct Highways {
 #[derive(Debug, Clone, Deserialize)]
 pub struct HighwayPiece {
     pub piece_id: String,
+    /// Route numbers.
+    #[serde(default)]
+    pub autoroutes: Vec<String>,
+    /// The names of the piece's sections, as the public table writes them
+    /// (may be empty).
+    #[serde(default)]
+    pub sections: Vec<String>,
     /// The piece is drawn from this year on.
     pub year: i32,
+    pub year_source: String,
+    pub status: String,
+    /// Present on the pieces of a realigned structure only.
+    #[serde(default)]
+    pub flag: Option<String>,
     pub lines: Vec<Vec<i32>>,
+}
+
+// ---------------------------------------------------------------- markers.json
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Markers {
+    /// The fixed note shown with the markers.
+    pub note: Bilingual,
+    pub markers: Vec<Marker>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Bilingual {
+    pub en: String,
+    pub fr: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Marker {
+    /// The label of the years, as the video prints it.
+    pub years: String,
+    pub first_year: i32,
+    pub en: String,
+    pub fr: String,
+    /// The marker's window on the time axis (the end of the year Y is Y + 1).
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Bilingual {
+    pub fn text(&self, lang: crate::i18n::Lang) -> &str {
+        match lang {
+            crate::i18n::Lang::En => &self.en,
+            crate::i18n::Lang::Fr => &self.fr,
+        }
+    }
+}
+
+impl Marker {
+    /// The marker's text in a language of the page.
+    pub fn text(&self, lang: crate::i18n::Lang) -> &str {
+        match lang {
+            crate::i18n::Lang::En => &self.en,
+            crate::i18n::Lang::Fr => &self.fr,
+        }
+    }
+
+    /// Whether the marker is listed at display time `t`. A still picture of
+    /// the end of the year Y (t = Y + 1) belongs to the year Y: the window is
+    /// taken open at its start and closed at its end.
+    pub fn shown_at(&self, t: f64) -> bool {
+        self.start < t && t <= self.end
+    }
 }
 
 /// Decode a delta-encoded line or ring into points (metres of EPSG:32188).
@@ -226,8 +438,43 @@ mod tests {
         assert!(v.fuel_line(2010).is_none() && v.fuel_line(2011).is_some() && v.fuel_line(2025).is_some());
         assert_eq!(v.dots_at(2026.0), v.total(2025).unwrap() as f64);
         assert_eq!(v.dots_at(1900.0), 1.0);
-        println!("what is counted: « {} »; the years without classes: « {} »", v.what_is_counted(), v.no_fuel_clause());
-        assert!(v.by_year.what.starts_with(v.what_is_counted()) && v.fuel.what.ends_with(v.no_fuel_clause()));
+        println!("what is counted: « {} »; the years without classes: « {} »", v.by_year.what_short, v.fuel.before_2011_note);
+        assert!(v.by_year.what.contains(&v.by_year.what_short) && v.fuel.what.contains(&v.fuel.before_2011_note));
+        // the list of the 82, the counts by municipality, the fuel classes by unit
+        assert_eq!(v.municipalities.list.len(), 82);
+        assert_eq!(v.by_municipality.values.len(), 82);
+        let (m0, m1) = v.municipal_years().unwrap();
+        for m in &v.municipalities.list {
+            assert!(v.part_series(&m.part).is_some() && m.part != "all82", "{}: part {}", m.code, m.part);
+            assert_eq!(v.by_municipality.values[&m.code].len(), v.by_municipality.years.len());
+            for y in v.fuel.years.iter().copied() {
+                assert_eq!(v.fuel_counts(Ok(&m.code), y).map(|c| c.len()), Some(3), "{} {y}", m.code);
+            }
+        }
+        let without: Vec<String> = v
+            .municipalities
+            .list
+            .iter()
+            .filter(|m| (m0..=m1).any(|y| v.municipal_count(&m.code, y).is_none()))
+            .map(|m| format!("{} ({} of {} years)", m.name, (m0..=m1).filter(|&y| v.municipal_count(&m.code, y).is_none()).count(), m1 - m0 + 1))
+            .collect();
+        println!("counts by municipality: {m0}-{m1}; without a count in some year: {}", without.join(", "));
+        for part in ["island", "laval", "ring", "all82"] {
+            for y in v.fuel.years.iter().copied() {
+                assert_eq!(v.fuel_counts(Err(part), y).map(|c| c.len()), Some(3));
+                assert!(v.fuel_line(y).is_some(), "no fuel line for {y}");
+            }
+        }
+        // the model after 2025
+        let d = &v.model_after_2025.dots_in_the_picture;
+        assert_eq!(v.model_years(), Some((v.last_year(), 2066)));
+        for i in 0..d.years.len() {
+            assert_eq!(d.remaining[i], d.remaining_other[i] + d.remaining_hybrid[i] + d.remaining_bev[i]);
+        }
+        assert_eq!(v.total(v.last_year()).unwrap(), d.remaining[0] + d.leaving_age40_at_start[0]);
+        assert_eq!(v.model_dots_at(2026.0), d.remaining[0] as f64);
+        assert_eq!(v.model_dots_at(2067.0), 0.0);
+        assert!(!v.model_after_2025.fixed_line.is_empty());
         for name in ["outlines.json", "outlines_fine.json"] {
             let o: Outlines = serde_json::from_slice(&data_file(name)).unwrap();
             assert_eq!(o.municipalities.len(), 82);
@@ -235,6 +482,18 @@ mod tests {
         }
         let h: Highways = serde_json::from_slice(&data_file("highways.json")).unwrap();
         assert_eq!(h.pieces.len(), 98);
-        println!("values.json, outlines.json, outlines_fine.json and highways.json parse; 82 municipalities, 98 autoroute pieces");
+        assert!(h.pieces.iter().all(|p| !p.status.is_empty() && !p.year_source.is_empty()));
+        let m: Markers = serde_json::from_slice(&data_file("markers.json")).unwrap();
+        assert_eq!(m.markers.len(), 39);
+        assert!(m.markers.len() <= 64, "the markers shown are kept as bits of a 64-bit number");
+        // the markers listed at a still picture of the end of a year
+        let at = |year: i32| m.markers.iter().filter(|k| k.shown_at(year as f64 + 1.0)).map(|k| k.en.as_str()).collect::<Vec<_>>().join(" | ");
+        let most = (1899..=2025).map(|y| m.markers.iter().filter(|k| k.shown_at(y as f64 + 1.0)).count()).max().unwrap();
+        println!("markers at the end of 1967: {}; at the end of 2012: {}; the most at one year end: {most}", at(1967), at(2012));
+        // a marker is listed at the end of each year of its label, and not the year before
+        for k in &m.markers {
+            assert!(k.shown_at(k.first_year as f64 + 1.0) && !k.shown_at(k.first_year as f64), "{}", k.en);
+        }
+        println!("values.json, outlines.json, outlines_fine.json, highways.json and markers.json parse; 82 municipalities, 98 autoroute pieces, 39 markers");
     }
 }

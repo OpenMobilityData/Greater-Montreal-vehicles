@@ -4,7 +4,7 @@
 //! The names of the fuel classes, their colours and the line on the fuel of
 //! each period come from `values.json`. They are shown from the first year
 //! the data give classes; before it every dot has the single colour, with the
-//! data file's own words on those years.
+//! data file's own words on those years (`fuel.before_2011_note`).
 
 use leptos::prelude::*;
 
@@ -44,12 +44,13 @@ pub fn Legend() -> impl IntoView {
         match fuel_year.get() {
             Some(_) => classes,
             // the single colour (that of the first class), with the data file's words
-            None => classes.into_iter().take(1).map(|(colour, _)| (colour, values.no_fuel_clause().to_string())).collect(),
+            None => classes.into_iter().take(1).map(|(colour, _)| (colour, values.fuel.before_2011_note.clone())).collect(),
         }
     };
     let fuel_line = move || {
         let values = state.values.get()?;
-        fuel_year.get().and_then(|y| values.fuel_line(y).map(str::to_string))
+        // in the model after 2025 each dot keeps its class of the last year of the record
+        fuel_year.get().and_then(|y| values.fuel_line(y.min(values.last_fuel_year())).map(str::to_string))
     };
     let bar_label = move || {
         let m = state.scale_bar.get().metres;
