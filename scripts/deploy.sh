@@ -18,8 +18,12 @@
 #   2. builds with `trunk build --release` for a site at the root of its
 #      address (public URL "/"), into dist-pub/ (not dist/: a `trunk serve`
 #      of the same folder writes to dist/);
-#   3. checks the build: the CNAME file holds the site's address; no file is
-#      over 50 MB; no file holds a path of the machine that built it;
+#   3. adds to the build the empty file .nojekyll (it tells GitHub Pages to
+#      serve the files as they are, without its site builder) and checks the
+#      build: the CNAME file holds the site's address; .nojekyll, the icon
+#      files and the preview picture of shared links are there, and the page
+#      names them; no file is over 50 MB; no file holds a path of the machine
+#      that built it;
 #   4. prints the build's total size and the size of the first load;
 #   5. (not in a dry run) copies the build into a temporary worktree of the
 #      gh-pages branch, commits it with a message that names the source
@@ -101,7 +105,12 @@ else
     trunk build --release --public-url / --dist "$DIST"
 fi
 
-# ---- 3. the checks
+# ---- 3. the file for GitHub Pages, and the checks
+# tells GitHub Pages to serve the files as they are, without its site builder
+: > "$DIST/.nojekyll"
+# the build tool's own lock file is not part of the site
+rm -f "$DIST/.trunk-lock"
+
 fail=0
 
 if [ ! -f "$DIST/index.html" ]; then
@@ -113,6 +122,24 @@ if [ ! -f "$DIST/CNAME" ] || [ "$(tr -d '[:space:]' < "$DIST/CNAME")" != "$SITE"
     echo "CHECK FAILED: $DIST/CNAME is missing or does not hold $SITE" >&2
     fail=1
 fi
+
+if [ ! -f "$DIST/.nojekyll" ]; then
+    echo "CHECK FAILED: $DIST/.nojekyll is missing" >&2
+    fail=1
+fi
+
+# the icon of the tab, the icon of a phone's home screen, the picture shown
+# with a link to the page on a social network: each is in the build, is not
+# empty, and is named by the page
+for extra in favicon.svg apple-touch-icon.png preview.png; do
+    if [ ! -s "$DIST/$extra" ]; then
+        echo "CHECK FAILED: $DIST/$extra is missing or empty" >&2
+        fail=1
+    elif [ -f "$DIST/index.html" ] && ! grep -q -F "$extra" "$DIST/index.html"; then
+        echo "CHECK FAILED: the page does not name $extra" >&2
+        fail=1
+    fi
+done
 
 too_big="$(find "$DIST" -type f -size +"${MAX_FILE_MB}"M)"
 if [ -n "$too_big" ]; then
@@ -141,7 +168,8 @@ if [ "$fail" -ne 0 ]; then
     echo "Nothing was published." >&2
     exit 1
 fi
-echo "Checks passed: CNAME holds $SITE; no file over ${MAX_FILE_MB} MB; no path of this machine in the build."
+echo "Checks passed: CNAME holds $SITE; .nojekyll, the icon files and the preview picture are in the build;"
+echo "no file over ${MAX_FILE_MB} MB; no path of this machine in the build."
 
 # ---- 4. the sizes
 bytes_of() { wc -c < "$1" | tr -d ' '; }
@@ -152,12 +180,12 @@ files="$(find "$DIST" -type f | wc -l | tr -d ' ')"
 echo
 echo "The build: $files files, $total_kb KB in all."
 echo
-echo "The first load (the page, the program, the style sheet, and the four data"
+echo "The first load (the page, its icon, the program, the style sheet, and the four data"
 echo "files read before the first picture); 'compressed' is gzip -9 here, the"
 echo "host's own compression may differ a little:"
 first_raw=0
 first_gz=0
-for f in "$DIST"/index.html "$DIST"/*.js "$DIST"/*.wasm "$DIST"/*.css \
+for f in "$DIST"/index.html "$DIST"/favicon.svg "$DIST"/*.js "$DIST"/*.wasm "$DIST"/*.css \
          "$DIST"/data/values.json "$DIST"/data/markers.json \
          "$DIST"/data/highways.json "$DIST"/data/outlines.json; do
     [ -f "$f" ] || { echo "CHECK FAILED: a file of the first load is missing: $f" >&2; exit 1; }
@@ -198,9 +226,8 @@ else
 fi
 
 # the branch holds the build and nothing else (the worktree's own .git entry is kept)
+# (.nojekyll is in the build: it is copied with the rest)
 rsync -a --delete --exclude='/.git' "$DIST"/ "$work"/
-# tells GitHub Pages to serve the files as they are, without its site builder
-: > "$work/.nojekyll"
 
 git -C "$work" add -A
 if git -C "$work" diff --cached --quiet; then

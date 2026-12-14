@@ -86,6 +86,8 @@ pub struct T {
     // Header
     /// The title of the app (the title of the video).
     pub title: &'static str,
+    /// The description of the page (the `description` tag of its head).
+    pub description: &'static str,
     /// Before the year: « end of 1958 ».
     pub end_of: &'static str,
     /// Between groups of three digits of a number.
@@ -335,6 +337,8 @@ pub struct M {
     pub tables_h: &'static str,
     /// After the file's own sentence on its paths.
     pub tables_own: &'static str,
+    /// The words of the link to this application's own repository.
+    pub repo_link: &'static str,
     pub col_figures: &'static str,
     pub col_table: &'static str,
     /// The names of the figures in the table of paths.
@@ -358,6 +362,7 @@ pub const EN: T = T {
     colon: ":",
     percent: "\u{a0}%",
     title: "Cars in Greater Montréal, 1899–2025",
+    description: "One dot for each registered motor vehicle in the 82 municipalities of the Communauté métropolitaine de Montréal, year by year, 1899–2025.",
     end_of: "end of",
     thousands: ",",
     switch_language: "Français",
@@ -557,6 +562,7 @@ pub const EN_M: M = M {
     ],
     tables_h: "The public tables behind the figures",
     tables_own: "The tables of the autoroutes and of the markers are inside this application’s repository.",
+    repo_link: "Source code and data files",
     col_figures: "Figures",
     col_table: "Table and columns",
     fig_values: "the values by year",
@@ -595,6 +601,7 @@ const FR_PLAIN: T = T {
     colon: " :",
     percent: " %",
     title: "L’automobile dans le Grand Montréal, 1899–2025",
+    description: "Un point pour chaque véhicule à moteur immatriculé dans les 82 municipalités de la Communauté métropolitaine de Montréal, année par année, de 1899 à 2025.",
     end_of: "fin de",
     thousands: "\u{202f}",
     switch_language: "English",
@@ -794,6 +801,7 @@ const FR_PLAIN_M: M = M {
     ],
     tables_h: "Les tableaux publics derrière les chiffres",
     tables_own: "Les tableaux des autoroutes et des repères se trouvent dans le dépôt de cette application.",
+    repo_link: "Code source et fichiers de données",
     col_figures: "Chiffres",
     col_table: "Tableau et colonnes",
     fig_values: "les valeurs par année",
@@ -836,6 +844,7 @@ impl T {
             colon: f(self.colon),
             percent: f(self.percent),
             title: f(self.title),
+            description: f(self.description),
             end_of: f(self.end_of),
             thousands: f(self.thousands),
             switch_language: f(self.switch_language),
@@ -1002,6 +1011,7 @@ impl M {
             sources: self.sources.map(|(source, terms)| (f(source), f(terms))),
             tables_h: f(self.tables_h),
             tables_own: f(self.tables_own),
+            repo_link: f(self.repo_link),
             col_figures: f(self.col_figures),
             col_table: f(self.col_table),
             fig_values: f(self.fig_values),

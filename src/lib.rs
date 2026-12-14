@@ -359,6 +359,10 @@ pub fn App() -> impl IntoView {
         }
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
             document.set_title(lang.t().title);
+            // the description of the page follows the language, as its title does
+            if let Ok(Some(tag)) = document.query_selector("meta[name=\"description\"]") {
+                let _ = tag.set_attribute("content", lang.t().description);
+            }
         }
     });
 

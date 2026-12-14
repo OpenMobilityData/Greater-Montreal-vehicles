@@ -28,6 +28,8 @@ use crate::state::AppState;
 const PAGES_BASE: &str = "https://github.com/OpenMobilityData/Quebec-vehicle-registrations/tree/main/";
 /// The public repository of the figures.
 pub const REPOSITORY: &str = "OpenMobilityData/Quebec-vehicle-registrations";
+/// This application's own repository: its code and its data files.
+pub const OWN_REPOSITORY: &str = "https://github.com/OpenMobilityData/Greater-Montreal-vehicles";
 const PAGE_REGION: &str = "video-cars-in-greater-montreal-1899-2025";
 const PAGE_ISLANDS: &str = "video-cars-in-montreal-and-laval-1899-2025";
 const PAGE_ISLAND: &str = "video-cars-in-montreal-1899-2025";
@@ -262,6 +264,8 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
         }
         h.push_str("</tbody></table>");
     }
+    // the application's own repository: one link
+    let _ = write!(h, "<p class=\"method-pages\"><a href=\"{OWN_REPOSITORY}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a></p>", esc(m.repo_link));
     close_section(&mut h, t, Pages::All);
 
     // ---- limits
@@ -375,8 +379,13 @@ mod tests {
         for path in [&v.by_year.all82.source, &v.by_municipality.source, &v.fuel.by_part_source, &hw.sources.table, &mk.sources.en] {
             assert!(html.contains(&esc(path)), "{path}");
         }
-        // the three method pages, and no other address
-        assert_eq!(html.matches("href=\"").count(), html.matches(&format!("href=\"{PAGES_BASE}video-cars-in-")).count());
+        // the three method pages and the one link to this application's own repository, in the
+        // section of the sources; no other address
+        assert_eq!(html.matches("href=\"").count(), html.matches(&format!("href=\"{PAGES_BASE}video-cars-in-")).count() + 1);
+        let own = format!("<a href=\"{OWN_REPOSITORY}\" target=\"_blank\" rel=\"noopener noreferrer\">Source code and data files</a>");
+        assert_eq!(html.matches(&own).count(), 1);
+        let (sources, limits) = (html.find("id=\"m-sources\"").unwrap(), html.find("id=\"m-limits\"").unwrap());
+        assert!((sources..limits).contains(&html.find(&own).unwrap()));
         // without the files the view still has its sentences
         let bare = method_html(&EN, None, None, None, None, Lang::En);
         assert!(bare.contains(EN.m.dots_not_on_land) && !bare.contains("<table class=\"method-table paths\""));
