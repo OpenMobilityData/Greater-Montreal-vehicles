@@ -168,7 +168,12 @@ OpenMobilityData/Quebec-vehicle-registrations; each object's `source` names the 
   "dots_in_the_picture": { "years": [2025, …, 2066],                    42 years
       "remaining_at_start", "leaving_model", "leaving_age40", "leaving_age40_at_start", "leaving_total",
       "remaining", "remaining_other", "remaining_hybrid", "remaining_bev": [i64; 42],
-      "share_remaining_pct", "share_left_pct": [f64; 42], "source" } }
+      "share_remaining_pct", "share_left_pct": [f64; 42], "source" },
+  "additions_scenario": { "what", "label", "band_label", "fixed_line", "rates_line", "traces_note",
+      "years": [2026, …, 2066],                                          41 year ends
+      "added_each_year": { "central": 183932.462, "low": 153747, "high": 198706 },
+      "added_and_still_registered": { "central", "low", "high": [f64; 41] },
+      "table" } }
 ```
 
 - **The series is the public file `video-cars-in-greater-montreal-1899-2025/tables/age40/exits_by_year.csv`** of the
@@ -181,6 +186,32 @@ OpenMobilityData/Quebec-vehicle-registrations; each object's `source` names the 
   `remaining_hybrid` and `remaining_bev` are the same by fuel class. `leaving_model` and `leaving_age40` are the
   vehicles leaving during the year by each of the two rules; `leaving_total` their sum with `leaving_age40_at_start`.
   `share_remaining_pct` and `share_left_pct` are percentages of the 2,577,078 vehicles of the end of 2025.
+
+**`additions_scenario`: vehicles added after 2025 and still registered (a scenario).** The last key of the block,
+for the chart of the model only; the map does not show it. It is the table
+`prep/sources/additions_scenario_2026_2066.csv` of this repository, cell by cell (`table` names it and its columns;
+it is not a path of the repository Quebec-vehicle-registrations, which is why the key is not called `source`).
+
+- What it is: « A scenario, not a forecast: vehicles added each year at the average counted in 2012–2024, leaving at
+  the model's rates. » (`fixed_line`: show it wherever these numbers are shown.)
+- `added_each_year`: the constant number of vehicles added in each year from 2026 to 2066. `central` is the mean of
+  the net additions counted by model-year cohort in the SAAQ's year-end files of 2012–2024 for the 82 municipalities
+  (183,932 a year; the table writes 183932.462); `low` and `high` are the lowest and the highest of those years
+  (153,747 in 2020; 198,706 in 2015).
+- An added vehicle leaves at the model's pooled departure rates of its vehicle group and age, and at the latest at
+  40 years of age. Additions with no vehicle group in the files of 2023–2024 (about 0.4 % of the counted additions)
+  are left out of the split by group.
+- `added_and_still_registered`: for each of the three numbers, the vehicles added since the end of 2025 that are
+  still registered at the end of each year of `years` (expected numbers, with decimals; shown as whole numbers). At
+  the end of 2025 none has been added: the chart draws each trace from 0 at that year end, which is not a row of the
+  table.
+- `label` and `band_label` name the central trace and the band between the two ends; `rates_line` is a sentence with
+  three places, `{central}`, `{low}` and `{high}`, where the app writes the three numbers of `added_each_year` as
+  whole numbers; `traces_note`: « Both traces follow vehicles under 40 years of age; the two traces are not added
+  together. »
+- **The scenario is never added to `dots_in_the_picture`.** The file holds no sum of the two, and nothing that shows
+  these numbers may show one (no line, read-out, label or exported picture).
+- The detail of the method is to be described on the Greater Montréal method page.
 
 ### 1.5 `per_1000_residents`
 
@@ -201,7 +232,9 @@ The last key (section 0). Its keys are: the four names of `territories` and « t
 `territory` of every object that has one); `by_year.what_short`; every distinct value of the four `status` arrays
 of `by_year` and of `by_year.status_wording.wording`; the `legend` of each fuel class; `fuel.before_2011_note`; the
 `line_on_the_frame` and the `what_gives_the_counts` of each period; `model_after_2025.fixed_line`;
-`per_1000_residents.what` and `.note`; each distinct `residents`; `source_repository`. 41 texts. Not in it: `what`,
+`per_1000_residents.what` and `.note`; each distinct `residents`; `source_repository`; and, the last five, the
+`label`, `band_label`, `fixed_line`, `rates_line` (with its three places) and `traces_note` of
+`model_after_2025.additions_scenario`. 46 texts. Not in it: `what`,
 the `rule` and `note` of `by_year.ring_rule`, `strip_line`, the status codes of `fuel.status`, every `source`.
 
 ## 2. `markers.json` (from `prep_markers.py`)

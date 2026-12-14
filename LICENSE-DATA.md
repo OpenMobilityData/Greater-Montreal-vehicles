@@ -15,7 +15,7 @@ those data (the values, the grid and the model) are under CC BY 4.0, with the li
 
 | File | What it holds | Licence or terms | Line to reproduce |
 |---|---|---|---|
-| `values.json` | the values and statuses of the public tables of OpenMobilityData/Quebec-vehicle-registrations, copied cell by cell | CC BY 4.0 | OpenMobilityData MTL, Cars in Greater Montréal, 1899–2025, https://autos.openmobilitydata.ca |
+| `values.json` | the values and statuses of the public tables of OpenMobilityData/Quebec-vehicle-registrations, copied cell by cell; and the scenario of vehicles added after 2025, copied from `prep/sources/additions_scenario_2026_2066.csv` | CC BY 4.0 | OpenMobilityData MTL, Cars in Greater Montréal, 1899–2025, https://autos.openmobilitydata.ca |
 | `grid.bin.gz` | the dots of the picture from 1899 to 2025 as counts by 50 m cell | CC BY 4.0 | the same |
 | `model_2026_2066.bin.gz` | the model after 2025: for each cell, the years the vehicles of the end of 2025 leave the model | CC BY 4.0 (made from the same data as the grid, by the same programs) | the same |
 | `highways.json` | the motorway lines inside the 82 municipalities, in 98 pieces, each with the year from which it is drawn | ODbL (the lines are cut from OpenStreetMap ways) | map data © OpenStreetMap contributors (ODbL) |
@@ -24,7 +24,7 @@ those data (the values, the grid and the model) are under CC BY 4.0, with the li
 | `underlay/` (`underlay.json`, `u40.webp`, `t20/*.webp`) | the optional satellite image under the map of dots: Copernicus Sentinel-2 true-colour images of June 3, 2026, lightened toward white | modified Copernicus Sentinel data, under the Legal Notice on the use of Copernicus Sentinel Data and Service Information; no licence added by this repository | Contains modified Copernicus Sentinel data 2026 |
 | `markers.json` | the video's 39 markers, English and French, with the note « for orientation only » | CC BY 4.0 (a compilation made for this application) | the same |
 | `prep/sources/highway_sections_public.csv` | the public table of the 98 autoroute pieces with their opening years and sources | CC BY 4.0 (a compilation made for this application) | the same |
-| `prep/sources/markers_windows_v6.csv`, `markers_windows_v6_fr.csv`, `texts_fr.csv` | the markers with their windows; the French of the texts of the data files | CC BY 4.0 (a compilation made for this application) | the same |
+| `prep/sources/markers_windows_v6.csv`, `markers_windows_v6_fr.csv`, `texts_fr.csv`, `additions_scenario_2026_2066.csv` | the markers with their windows; the French of the texts of the data files; the scenario of vehicles added after 2025 (a scenario, not a forecast) | CC BY 4.0 (a compilation made for this application) | the same |
 
 ## Files that mix sources
 

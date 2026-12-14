@@ -198,6 +198,8 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
             );
         }
     }
+    // the scenario of vehicles added that the chart of the model also shows
+    paragraphs(&mut h, &[m.model_scenario]);
     close_section(&mut h, t, Pages::Region);
 
     // ---- the autoroutes
@@ -372,6 +374,10 @@ mod tests {
         assert!(html.contains("With the positions drawn in a test, 313 of the 2,577,078 dots of the end of 2025 fell on water or outside the 82; 185 of them at one place in Oka, where the model puts 231 vehicles on a strip of land about 4 m wide"));
         assert!(html.contains(&esc(&v.model_after_2025.fixed_line)) && html.contains(&mk.note.en) && html.contains(BUILD_STAMP));
         assert!(html.contains("14,568") && html.contains("2,562,510"));
+        // the paragraph on the scenario of vehicles added (a PROPOSED text), once, in the section on the model
+        let scenario = "<p>The chart also shows a scenario of vehicles added after 2025 and still registered: a constant number added each year, the mean of the net additions counted by model-year cohort in 2012–2024, each leaving at the model’s rates and at the latest at 40 years of age. It is a scenario, not a forecast; the map does not show it.</p>";
+        assert_eq!(html.matches(scenario).count(), 1);
+        assert!((html.find("id=\"m-model\"").unwrap()..html.find("id=\"m-autoroutes\"").unwrap()).contains(&html.find(scenario).unwrap()));
         for (status, n) in &pieces {
             assert!(html.contains(&format!("« {} »: {n}", esc(status))));
         }

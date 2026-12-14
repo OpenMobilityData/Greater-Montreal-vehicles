@@ -10,8 +10,12 @@ stays a whole number; any other number is the table's decimal number.
 
 The last key of the file, « fr », gives the French of the texts that the app shows (the names of the territories,
 what is counted, the statuses, the status lines, the names and lines of the fuel classes, the model's fixed line,
-the notes on the rates, the sentence on the paths): the English text → its French, copied from the public table
-prep/sources/texts_fr.csv. Nothing else in the file depends on it.
+the five texts of the scenario of vehicles added, the notes on the rates, the sentence on the paths): the English
+text → its French, copied from the public table prep/sources/texts_fr.csv. Nothing else in the file depends on it.
+
+One table is not in that repository but in this one: prep/sources/additions_scenario_2026_2066.csv (a scenario of
+vehicles added after 2025, shown on the chart of the model only). It is copied the same way, cell by cell, under
+model_after_2025.additions_scenario (--scenario for another copy of it).
 
 The structure of the file written is described in prep/FORMAT.md. Signed « OpenMobilityData MTL ».
 """
@@ -52,6 +56,19 @@ TERRITORIES = {
 }
 MUNICIPALITY_OF_MONTREAL = "the municipality of Montréal"
 CLASS_ORDER = ["other", "hybrid", "bev"]       # the class codes of the fuel tables
+# The scenario of vehicles added after 2025: the table (in this repository) and the five texts the app shows with it.
+# In « rates_line » the app writes the three numbers of « added_each_year », as whole numbers, at {central}, {low}, {high}.
+F_SCENARIO = "prep/sources/additions_scenario_2026_2066.csv"
+SCENARIO_TEXTS = {
+    "label": "vehicles added after 2025 and still registered (a scenario)",
+    "band_label": "between the lowest and the highest year counted, 2012–2024",
+    "fixed_line": "A scenario, not a forecast: vehicles added each year at the average counted in 2012–2024, "
+                  "leaving at the model's rates.",
+    "rates_line": "Vehicles added each year in the scenario: {central} (the average counted in 2012–2024); "
+                  "band: {low} (the lowest year, 2020) to {high} (the highest year, 2015).",
+    "traces_note": "Both traces follow vehicles under 40 years of age; the two traces are not added together.",
+}
+SCENARIO_RATES = ("central", "low", "high")
 # Two short texts the app shows: each is an exact piece of a sentence of this file (asserted where it is written).
 WHAT_SHORT = "registered motor vehicles of every kind"
 BEFORE_2011_NOTE = "no fuel is recorded or inferred before 2011"
@@ -229,7 +246,33 @@ def fuel_block(qvr, fuel, md):
             "by_part_source": f"{F_FUEL_PART}: columns vehicles, share (by part, year, cls)"}
 
 
-def model_block(qvr, md):
+def scenario_block(path):
+    """The scenario of vehicles added after 2025: the table of this repository, cell by cell. Nothing is computed."""
+    t = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8")
+    cols = ["year_end"] + [f"added_each_year_{r}" for r in SCENARIO_RATES] + [f"added_and_still_registered_{r}" for r in SCENARIO_RATES]
+    assert list(t.columns) == cols, f"{path.name}: the columns are {cols}"
+    years = col(t, "year_end")
+    assert years == list(range(2026, 2067)), "the scenario's table does not run from the end of 2026 to the end of 2066"
+    each = {}
+    for r in SCENARIO_RATES:        # one number added each year, the same in every row
+        cells = set(t[f"added_each_year_{r}"])
+        assert len(cells) == 1, f"added_each_year_{r} is not one number in every row"
+        each[r] = num(cells.pop())
+    return {"what": "a scenario, not a forecast, shown on the chart of the model only and never on the map: a constant number of "
+                    "vehicles added in each year from 2026 to 2066 (central: the mean of the net additions counted by model-year "
+                    "cohort in the SAAQ's year-end files of 2012–2024 for the 82 municipalities; low and high: the lowest and "
+                    "the highest of those years, 2020 and 2015), each leaving at the model's pooled departure rates of its "
+                    "vehicle group and age and at the latest at 40 years of age; added_and_still_registered: those vehicles "
+                    "still registered at the end of each year (expected numbers, decimal). It is never added to "
+                    "dots_in_the_picture: the file holds no sum of the two",
+            **SCENARIO_TEXTS,
+            "years": years,
+            "added_each_year": each,
+            "added_and_still_registered": {r: col(t, f"added_and_still_registered_{r}") for r in SCENARIO_RATES},
+            "table": f"{F_SCENARIO} (in the app's own repository): columns {', '.join(cols[1:])}"}
+
+
+def model_block(qvr, md, scenario):
     m = re.search(r"a fixed line reads: «(.+?)»", md, flags=re.S)
     fixed_line = one_line(m.group(1))
     e = read(qvr, F_EXITS)
@@ -244,7 +287,9 @@ def model_block(qvr, md):
             "fixed_line_source": f"{F_METHOD}: section 7 (« On every frame of this part a fixed line reads »)",
             "method_page": f"{F_METHOD}, sections 7 and 10",
             "dots_in_the_picture": {"years": ye, **{c: col(e, c) for c in e_cols},
-                                    "source": f"{F_EXITS}: columns {', '.join(e_cols)}"}}
+                                    "source": f"{F_EXITS}: columns {', '.join(e_cols)}"},
+            # the last key of the block, so that nothing before it moves
+            "additions_scenario": scenario_block(scenario)}
 
 
 def per_1000(qvr, hist):
@@ -279,6 +324,7 @@ def shown_texts(doc):
     out += [p["line_on_the_frame"] for p in fuel["periods"]] + [p["what_gives_the_counts"] for p in fuel["periods"]]
     out += [doc["model_after_2025"]["fixed_line"], per["what"], per["note"]] + [s["residents"] for s in per["series"]]
     out += [doc["source_repository"]]
+    out += [doc["model_after_2025"]["additions_scenario"][k] for k in SCENARIO_TEXTS]
     return out
 
 
@@ -286,6 +332,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--qvr", required=True, type=Path, help="a clone of the public repository Quebec-vehicle-registrations")
     ap.add_argument("--out", type=Path, default=REPO / "static" / "data" / "values.json")
+    ap.add_argument("--scenario", type=Path, default=REPO / F_SCENARIO,
+                    help="the table of the scenario of vehicles added after 2025 (by default this repository's own)")
     a = ap.parse_args()
     qvr = a.qvr.expanduser()
     md = (qvr / F_METHOD).read_text(encoding="utf-8")
@@ -302,7 +350,7 @@ def main():
         "municipalities": munis,
         "by_municipality": by_municipality(qvr, codes),
         "fuel": fuel_block(qvr, fuel, md),
-        "model_after_2025": model_block(qvr, md),
+        "model_after_2025": model_block(qvr, md, a.scenario),
         "per_1000_residents": per_1000(qvr, hist),
     }
     # the French of the texts the app shows: the last key, so that nothing before it moves

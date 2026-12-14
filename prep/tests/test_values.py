@@ -90,6 +90,7 @@ def main():
     ap.add_argument("--qvr", required=True, type=Path, help="a clone of the public repository Quebec-vehicle-registrations")
     ap.add_argument("--values", type=Path, default=REPO / "static" / "data" / "values.json")
     ap.add_argument("--texts-fr", type=Path, default=REPO / "prep" / "sources" / "texts_fr.csv")
+    ap.add_argument("--scenario", type=Path, default=None, help="another copy of the scenario's table (by default this repository's own)")
     a = ap.parse_args()
     qvr = a.qvr.expanduser()
     doc = json.loads(a.values.read_text(encoding="utf-8"))
@@ -229,8 +230,10 @@ def main():
     mo = doc["model_after_2025"]
     assert "model_after_2025" not in doc["by_year"] and max(doc["by_year"]["years"]) == 2025
     assert mo["fixed_line"] in squeeze(md) and "not a forecast" in mo["fixed_line"]
-    assert sorted(mo) == sorted(["what", "territory", "fixed_line", "fixed_line_source", "method_page", "dots_in_the_picture"]), \
-        "model_after_2025 holds something other than the age-40 series and the fixed line"
+    assert sorted(mo) == sorted(["what", "territory", "fixed_line", "fixed_line_source", "method_page", "dots_in_the_picture",
+                                 "additions_scenario"]), \
+        "model_after_2025 holds something other than the age-40 series, the fixed line and the scenario of vehicles added"
+    assert list(mo)[-1] == "additions_scenario", "the scenario is not the last key of model_after_2025"
     assert mo["territory"] == "the 82 together"
     rel = f"{V}/tables/age40/exits_by_year.csv"
     T = table(qvr, rel)
@@ -242,7 +245,61 @@ def main():
     n = 1 + sum(compare_column(block[c], T, c, f"model_after_2025.dots_in_the_picture.{c}") for c in cols)
     assert all(type(v) is int for v in block["remaining"]) and block["remaining"][-1] == 0
     passed(f"the model after 2025 (a separate key): the video's series with the 40-year rule, 2025–2066, every column of {rel}; "
-           "nothing else under the key but the fixed line, which is on the method page", n)
+           "nothing else under the key but the fixed line, which is on the method page, and the scenario of vehicles added", n)
+
+    # ---- (d2) the scenario of vehicles added after 2025: this repository's own table, cell by cell; no sum of the two traces
+    sc = mo["additions_scenario"]
+    rel_s = "prep/sources/additions_scenario_2026_2066.csv"
+    S = table(REPO, rel_s) if a.scenario is None else table(a.scenario.parent, a.scenario.name)
+    rates = ("central", "low", "high")
+    cols_s = [f"added_each_year_{r}" for r in rates] + [f"added_and_still_registered_{r}" for r in rates]
+    assert list(S[0]) == ["year_end"] + cols_s
+    assert sc["table"] == f"{rel_s} (in the app's own repository): columns {', '.join(cols_s)}"
+    assert sorted(sc) == sorted(["what", "label", "band_label", "fixed_line", "rates_line", "traces_note", "years",
+                                 "added_each_year", "added_and_still_registered", "table"])
+    assert sc["years"] == [int(r["year_end"]) for r in S] == list(range(2026, 2067))
+    assert list(sc["added_each_year"]) == list(rates) == list(sc["added_and_still_registered"])
+    n = len(S)
+    for r in rates:
+        # the number added each year: one value in the file, equal to the table's cell in every row
+        n += sum(same(sc["added_each_year"][r], expect_number(row[f"added_each_year_{r}"]), f"additions_scenario.added_each_year.{r}, row {i + 2}")
+                 for i, row in enumerate(S))
+        n += compare_column(sc["added_and_still_registered"][r], S, f"added_and_still_registered_{r}", f"additions_scenario.added_and_still_registered.{r}")
+    reg = sc["added_and_still_registered"]
+    assert all(lo < c < hi for lo, c, hi in zip(reg["low"], reg["central"], reg["high"])), "the central trace is not inside its band"
+    assert all(x < y for r in rates for x, y in zip(reg[r], reg[r][1:])), "a trace of the scenario does not rise"
+    # the five texts as approved, word for word; the three places of the numbers, each once
+    assert sc["label"] == "vehicles added after 2025 and still registered (a scenario)"
+    assert sc["band_label"] == "between the lowest and the highest year counted, 2012–2024"
+    assert sc["fixed_line"] == ("A scenario, not a forecast: vehicles added each year at the average counted in 2012–2024, "
+                                "leaving at the model's rates.")
+    assert sc["rates_line"] == ("Vehicles added each year in the scenario: {central} (the average counted in 2012–2024); "
+                                "band: {low} (the lowest year, 2020) to {high} (the highest year, 2015).")
+    assert sc["traces_note"] == "Both traces follow vehicles under 40 years of age; the two traces are not added together."
+    assert re.findall(r"\{(\w+)\}", sc["rates_line"]) == list(rates)
+    # the two traces are never added: no array of numbers anywhere in the file is the sum of the 2025 vehicles remaining
+    # and a trace of the scenario (as written, or rounded), and no key of the block names a sum or a total
+    remaining = dict(zip(block["years"], block["remaining"]))
+    sums = [[remaining[y] + x for y, x in zip(sc["years"], reg[r])] for r in rates]
+    sums += [[round(x) for x in s_] for s_ in sums]
+    def arrays(o):
+        if isinstance(o, dict):
+            for v in o.values():
+                yield from arrays(v)
+        elif isinstance(o, list):
+            if o and all(type(x) in (int, float) for x in o):
+                yield o
+            else:
+                for v in o:
+                    yield from arrays(v)
+    n_arrays = 0
+    for arr in arrays(doc):
+        n_arrays += 1
+        for s_ in sums:
+            assert not any(arr[k:k + len(s_)] == s_ for k in range(0, len(arr) - len(s_) + 1)), "an array of the file is the sum of the two traces"
+    assert not any(w in k.lower() for k in sc for w in ("sum", "total", "fleet")) and "check" not in json.dumps(sc)
+    passed(f"the scenario of vehicles added after 2025: the year ends, the three numbers added each year and the three traces equal "
+           f"{rel_s}; the five texts as approved; no sum of the two traces in any of the file's {n_arrays} arrays of numbers", n)
 
     # ---- (e) per 1,000 residents
     hist = squeeze((qvr / "history" / "README.md").read_text(encoding="utf-8"))
@@ -288,10 +345,11 @@ def main():
              + [fuel["classes"][c]["legend"] for c in fuel["class_order"]] + [fuel["before_2011_note"]]
              + [p[k] for p in fuel["periods"] for k in ("line_on_the_frame", "what_gives_the_counts")]
              + [doc["model_after_2025"]["fixed_line"], per["what"], per["note"]] + [s["residents"] for s in per["series"]] + [doc["source_repository"]]
-             + [doc["model_after_2025"]["territory"]] + [fuel["by_part"][k]["territory"] for k in fuel["by_part"]] + [by[k]["territory"] for k in ("island", "laval", "ring", "all82")])
+             + [doc["model_after_2025"]["territory"]] + [fuel["by_part"][k]["territory"] for k in fuel["by_part"]] + [by[k]["territory"] for k in ("island", "laval", "ring", "all82")]
+             + [doc["model_after_2025"]["additions_scenario"][k] for k in ("label", "band_label", "fixed_line", "rates_line", "traces_note")])
     n_fr, _ = check_french(doc, shown, french_table(a.texts_fr))
     passed("French: every text the app shows (territories, what is counted, statuses, status lines, fuel classes and lines, the model's fixed line, "
-           "the notes on the rates, the sentence on the paths) has its French in « fr », the last key, equal to prep/sources/texts_fr.csv; nothing else is there", n_fr)
+           "the five texts of the scenario, the notes on the rates, the sentence on the paths) has its French in « fr », the last key, equal to prep/sources/texts_fr.csv; nothing else is there", n_fr)
 
     print(f"{N['checks']} checks passed, 0 failed; {N['cells']:,} cells compared in all")
     return 0

@@ -16,6 +16,7 @@ argument. Replace the placeholders in capitals below with your own paths.
 | `QVR` | a clone of the repository OpenMobilityData/Quebec-vehicle-registrations (the tables and method pages of the videos) | public (GitHub) |
 | `prep/sources/markers_windows_v6.csv`, `markers_windows_v6_fr.csv` | the video's 39 markers with their windows, English and French | in this repository (copies of the video's own tables) |
 | `prep/sources/texts_fr.csv` | the French of the texts of the data files that the app shows: where the text is, the English text exactly as the file writes it, its French (empty where none is approved yet: the app then shows the text as it is) | in this repository |
+| `prep/sources/additions_scenario_2026_2066.csv` | a scenario of vehicles added after 2025 and still registered, at the end of each year from 2026 to 2066 (see below) | in this repository |
 | `prep/sources/highway_sections_public.csv` | the public table of the 98 autoroute pieces with their opening years and sources | in this repository. It is the public form of a working table that is not published; it is made outside this repository and is not edited here |
 | `HIGHWAY_LINES` | GeoParquet of the same 98 pieces with their lines (EPSG:32188), cut from OpenStreetMap ways | not in a repository; derived from OpenStreetMap (© OpenStreetMap contributors, ODbL) |
 | `MUNICIPALITIES` | GeoParquet of the 82 municipal polygons (EPSG:32188; columns `muni_code`, `muni_name`, `part`, `geometry`) | not in a repository; made from a public file: Statistics Canada, 2021 Census boundary files, census subdivisions (digital boundary file `lcsd000a21a_e`), the 82 kept by code |
@@ -38,7 +39,7 @@ python prep/prep_underlay.py --tci TCI_1 TCI_2
 
 | Program | Writes | What it does |
 |---|---|---|
-| `prep_values.py` | `static/data/values.json` | copies, cell by cell, the values and statuses of the public tables: each year 1899–2025 for the island of Montréal, Laval, the ring and the 82 together; vehicles by municipality (2011–2024); fuel classes by municipality and by part (2011–2025); the model after 2025 in a key of its own (the video's series, vehicles leaving at 40 years of age, to 2066: `tables/age40/exits_by_year.csv`, with the video's fixed line); vehicles per 1,000 residents with the territory of each table. It computes nothing. |
+| `prep_values.py` | `static/data/values.json` | copies, cell by cell, the values and statuses of the public tables: each year 1899–2025 for the island of Montréal, Laval, the ring and the 82 together; vehicles by municipality (2011–2024); fuel classes by municipality and by part (2011–2025); the model after 2025 in a key of its own (the video's series, vehicles leaving at 40 years of age, to 2066: `tables/age40/exits_by_year.csv`, with the video's fixed line); vehicles per 1,000 residents with the territory of each table; and, from this repository's own table `prep/sources/additions_scenario_2026_2066.csv` (`--scenario` for another copy), the scenario of vehicles added after 2025, under the model's key. It computes nothing. |
 | `prep_markers.py` | `static/data/markers.json` | the 39 markers, English and French, with their windows and the note « for orientation only » |
 | `prep_highways.py` | `static/data/highways.json` | the 98 pieces with their texts from the public table (`--table`, by default `prep/sources/highway_sections_public.csv`), the flag of the 11 pieces on realigned structures, and their lines simplified (3 m), in whole metres, delta-encoded |
 | `prep_outlines.py` | `static/data/outlines.json`, `static/data/outlines_fine.json` | the 82 municipal outlines, their union, the outside and the water, at 25 m (first load) and at 5 m (zoomed in). The municipalities and the outside are simplified together as one coverage (`shapely.coverage_simplify`), so neighbours keep one shared border. |
@@ -52,7 +53,21 @@ python prep/prep_underlay.py --tci TCI_1 TCI_2
 app shows (`FORMAT.md`, section 0), copied from `prep/sources/texts_fr.csv` through `textslib.py`. Each stops if a
 text it lists as shown is not a row of that table. Nothing else in the three files depends on the table.
 
-Options: `--out` (or `--out-dir`) on every program; `--table`, `--tolerance` (`prep_highways.py`); `--coarse-tolerance`,
+**`prep/sources/additions_scenario_2026_2066.csv`: vehicles added after 2025 and still registered (a scenario).**
+« A scenario, not a forecast: vehicles added each year at the average counted in 2012–2024, leaving at the model's
+rates. » Columns: `year_end` (2026 to 2066); `added_each_year_central`, `_low`, `_high`: the constant number of
+vehicles added in each year (the same in every row); `added_and_still_registered_central`, `_low`, `_high`: of the
+vehicles added since the end of 2025, those still registered at that year end (expected numbers, with decimals).
+The yearly number is the mean of the net additions counted by model-year cohort in the SAAQ's year-end files of
+2012–2024 for the 82 municipalities (183,932 a year; the lowest year 153,747 in 2020, the highest 198,706 in 2015:
+the two ends of the band). An added vehicle leaves at the model's pooled departure rates of its vehicle group and
+age, and at the latest at 40 years of age. Additions with no vehicle group in the files of 2023–2024 (about 0.4 %
+of the counted additions) are left out of the split by group. Both this scenario and the model follow vehicles
+under 40 years of age; the two are not added together, and the table holds no sum of them. The table is made
+outside this repository and is not edited here; the detail of the method is to be described on the Greater Montréal
+method page.
+
+Options: `--out` (or `--out-dir`) on every program; `--table`, `--tolerance` (`prep_highways.py`); `--scenario` (`prep_values.py` and its test); `--coarse-tolerance`,
 `--fine-tolerance`, `--margin-km` (`prep_outlines.py`); `--note-en`, `--note-fr` (`prep_markers.py`).
 `prep_roads.py`: `--data-dir`, `--out`, `--tolerance`, `--near` and `--max-angle` (the trunk ways that run along an
 autoroute line), `--join-m` (take ways of one name and class this near each other as touching; 0 by default: they
@@ -77,7 +92,7 @@ python prep/tests/test_underlay.py --tci TCI_1 TCI_2
 
 | Test | What it checks |
 |---|---|
-| `test_values.py` (T1) | re-reads the public tables with its own code (it does not import `prep_values.py`) and compares every value and every status of `values.json` with the table, cell by cell; prints the number of cells compared |
+| `test_values.py` (T1) | re-reads the public tables with its own code (it does not import `prep_values.py`) and compares every value and every status of `values.json` with the table, cell by cell; prints the number of cells compared. The scenario of vehicles added is compared the same way with `prep/sources/additions_scenario_2026_2066.csv`, its five texts with the approved wording, and no array of numbers of the file may be the sum of the scenario and of the model's series |
 | `test_markers.py` | the 39 markers against the two tables of `prep/sources/`; 33 historical and 6 autoroute markers |
 | `test_highways.py` (T4) | no piece has a year other than its row's in the public table; texts and flag equal the table; the five statuses; three public wordings; no reader's code (P, R, D or H and one or two digits; piece ids and section ids are told apart) and none of four working words in any text of `highways.json` or of the public table; the network's length at the end of 1960, 1970, 1980, 1990, 2000, 2010 and 2025, and in all, within 1 % of the check values; every line decodes |
 | `test_outlines.py` | 82 municipalities, 16, 1 and 65 by part; each area within 3 % (coarse) or 1 % (fine) of the original; no overlap between neighbours above 1 m²; no gap (the 82 and the outside fill the frame to within 1 m²); the territory is the union of the 82; sizes under the limits |

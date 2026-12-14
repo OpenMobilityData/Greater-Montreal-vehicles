@@ -11,7 +11,10 @@
 //!   all vehicles of one part;
 //! - (c) vehicles per 1,000 residents: one public table at a time, never two
 //!   territories on one plot;
-//! - (d) the model after 2025, on its own, never joined to (a).
+//! - (d) the model after 2025, on its own, never joined to (a); with it, as
+//!   a line of its own and a shaded band, the file's scenario of vehicles
+//!   added after 2025 and still registered. The two are NEVER added: no
+//!   series, read-out, label or exported picture gives their sum.
 //!
 //! Every number and status is read from the file; the app computes only the
 //! percentage of a share (× 100) and the whole number nearest an expected
@@ -100,6 +103,31 @@ pub struct Series {
     /// The sum of the others (the 82 together; all the classes): drawn stronger.
     pub strong: bool,
     pub points: Vec<Point>,
+    /// The year end at which the series is 0 by its definition, before its
+    /// first point: on the linear scale the line is drawn from there. It is
+    /// not a point of the file and has no read-out.
+    pub zero_at: Option<i32>,
+}
+
+/// A shaded band between two series of the file (the two ends of the
+/// scenario's band), with its own line of the read-out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Area {
+    pub label: String,
+    /// The colour of the line the band goes with; the band is a light wash of it.
+    pub colour: String,
+    pub points: Vec<AreaPoint>,
+    /// As `Series::zero_at`.
+    pub zero_at: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AreaPoint {
+    pub year: i32,
+    pub low: f64,
+    pub high: f64,
+    /// The two ends as the read-out shows them.
+    pub value: String,
 }
 
 /// A run of years marked on the plot (the periods of the fuel record).
@@ -131,6 +159,8 @@ pub struct Chart {
     pub log: bool,
     pub axis: Axis,
     pub bands: Vec<Band>,
+    /// Shaded bands between two series of the file, drawn under the lines.
+    pub areas: Vec<Area>,
     /// Small ticks along the years (the first year of each marker).
     pub ticks: Vec<i32>,
     /// Lines the read-out adds for a year (the fuel status line of the
@@ -147,6 +177,12 @@ pub const COLOUR_ISLAND: &str = "#257de0";
 pub const COLOUR_LAVAL: &str = "#ec4647";
 pub const COLOUR_RING: &str = "#008a17";
 pub const COLOUR_MUNICIPALITY: &str = "#f2a600";
+/// The scenario of vehicles added after 2025: its line, and the light wash
+/// of its band (the same colour at `SCENARIO_BAND_OPACITY` over white).
+/// Neither is a colour of the fuel classes or of a territory.
+pub const COLOUR_SCENARIO: &str = "#8a4fbf";
+pub const COLOUR_SCENARIO_BAND: &str = "#e8dcf2";
+pub const SCENARIO_BAND_OPACITY: f64 = 0.2;
 /// The columns of a table of rates, in the table's order.
 pub const RATE_COLOURS: [&str; 6] = ["#257de0", "#ec4647", "#008a17", "#f2a600", "#666666", "#9a9a9a"];
 
@@ -194,7 +230,7 @@ pub fn long_record(v: &Values, municipality: Option<&str>, log: bool, markers: O
         .iter()
         .filter_map(|part| {
             let s = v.part_series(part)?;
-            Some(Series { label: t.d(&s.territory).into_owned(), colour: part_colour(part).to_string(), strong: *part == "all82", points: part_points(years, s, t) })
+            Some(Series { label: t.d(&s.territory).into_owned(), colour: part_colour(part).to_string(), strong: *part == "all82", points: part_points(years, s, t), zero_at: None })
         })
         .collect();
     if let Some(m) = municipality.and_then(|code| v.municipality(code)) {
@@ -202,7 +238,7 @@ pub fn long_record(v: &Values, municipality: Option<&str>, log: bool, markers: O
             (year, v.municipal_count(&m.code, year).map(|n| (n as f64, LineKind::Solid, group_digits(n, t.thousands), municipal_source_line(year, t).to_string())))
         }));
         if !points.is_empty() {
-            series.push(Series { label: m.name.clone(), colour: COLOUR_MUNICIPALITY.to_string(), strong: false, points });
+            series.push(Series { label: m.name.clone(), colour: COLOUR_MUNICIPALITY.to_string(), strong: false, points, zero_at: None });
         }
     }
     let mut ticks = Vec::new();
@@ -220,7 +256,7 @@ pub fn long_record(v: &Values, municipality: Option<&str>, log: bool, markers: O
             }
         }
     }
-    Chart { series, first_year: v.first_year(), last_year: v.last_year(), log, axis: Axis::Count, bands: Vec::new(), ticks, year_notes }
+    Chart { series, first_year: v.first_year(), last_year: v.last_year(), log, axis: Axis::Count, bands: Vec::new(), areas: Vec::new(), ticks, year_notes }
 }
 
 /// A share of the file (0 to 1) as a percentage for the read-out.
@@ -247,7 +283,7 @@ pub fn fuel_shares(v: &Values, part: &str, t: &T) -> Chart {
                 let row = shares.get(i).copied().flatten().zip(vehicles.get(i).copied());
                 (year, row.map(|(share, n)| (share * 100.0, LineKind::Solid, percent_text(share, t), group_digits(n.round() as i64, t.thousands))))
             }));
-            series.push(Series { label: t.d(&class.legend).into_owned(), colour: class.colour.clone(), strong: false, points });
+            series.push(Series { label: t.d(&class.legend).into_owned(), colour: class.colour.clone(), strong: false, points, zero_at: None });
         }
     }
     let bands = v.fuel.periods.iter().map(|p| Band { from: p.from, to: p.to, label: p.years.clone(), text: t.d(&p.line_on_the_frame).into_owned() }).collect();
@@ -259,6 +295,7 @@ pub fn fuel_shares(v: &Values, part: &str, t: &T) -> Chart {
         log: false,
         axis: Axis::Percent,
         bands,
+        areas: Vec::new(),
         ticks: Vec::new(),
         year_notes,
     }
@@ -288,7 +325,7 @@ pub fn rates(v: &Values, index: usize, t: &T) -> Option<Chart> {
         .map(|(i, name)| {
             // the value with the file's digits
             let points = points_of(s.years.iter().zip(&s.columns[name]).map(|(&year, value)| (year, value.map(|x| (x, LineKind::Solid, format!("{x:?}").replace('.', t.decimal), String::new())))));
-            Series { label: rate_label(name, t), colour: RATE_COLOURS[i.min(RATE_COLOURS.len() - 1)].to_string(), strong: false, points }
+            Series { label: rate_label(name, t), colour: RATE_COLOURS[i.min(RATE_COLOURS.len() - 1)].to_string(), strong: false, points, zero_at: None }
         })
         .collect();
     // the read-out adds the table's other columns for the year (the
@@ -310,6 +347,7 @@ pub fn rates(v: &Values, index: usize, t: &T) -> Option<Chart> {
         log: false,
         axis: Axis::Rate,
         bands: Vec::new(),
+        areas: Vec::new(),
         ticks: Vec::new(),
         year_notes,
     })
@@ -317,6 +355,12 @@ pub fn rates(v: &Values, index: usize, t: &T) -> Option<Chart> {
 
 /// (d) The model after 2025: the dots in the model's picture at each year
 /// end, in total and by class. Never joined to the long record.
+///
+/// With it, when the file has it, the scenario of vehicles added after 2025
+/// and still registered: one more line (the central number added each
+/// year) and a shaded band between the two ends of the file's band, each
+/// value the whole number nearest the file's. The scenario's values are
+/// never added to the model's: the chart has no series of their sum.
 pub fn model(v: &Values, log: bool, t: &T) -> Chart {
     let d = &v.model_after_2025.dots_in_the_picture;
     let line = |label: String, colour: String, strong: bool, values: &[i64]| Series {
@@ -324,6 +368,7 @@ pub fn model(v: &Values, log: bool, t: &T) -> Chart {
         colour,
         strong,
         points: points_of(d.years.iter().zip(values).map(|(&year, &n)| (year, Some((n as f64, LineKind::Solid, group_digits(n, t.thousands), String::new()))))),
+        zero_at: None,
     };
     let mut series = vec![line(t.model_count_label.to_string(), INK.to_string(), true, &d.remaining)];
     let by_class = [&d.remaining_other, &d.remaining_hybrid, &d.remaining_bev];
@@ -332,6 +377,26 @@ pub fn model(v: &Values, log: bool, t: &T) -> Chart {
             series.push(line(t.d(&class.legend).into_owned(), class.colour.clone(), false, values));
         }
     }
+    let mut areas = Vec::new();
+    if let Some(s) = &v.model_after_2025.additions_scenario {
+        // no vehicle has been added after 2025 at the end of 2025: the year end before the scenario's first
+        let zero_at = s.years.first().map(|y| y - 1).filter(|y| d.years.first() == Some(y));
+        let whole = |x: f64| group_digits(x.round() as i64, t.thousands);
+        let reg = &s.added_and_still_registered;
+        series.push(Series {
+            label: t.d(&s.label).into_owned(),
+            colour: COLOUR_SCENARIO.to_string(),
+            strong: false,
+            points: points_of(s.years.iter().zip(&reg.central).map(|(&year, &x)| (year, Some((x, LineKind::Solid, whole(x), String::new()))))),
+            zero_at,
+        });
+        areas.push(Area {
+            label: t.d(&s.band_label).into_owned(),
+            colour: COLOUR_SCENARIO.to_string(),
+            points: s.years.iter().zip(reg.low.iter().zip(&reg.high)).map(|(&year, (&low, &high))| AreaPoint { year, low, high, value: format!("{} – {}", whole(low), whole(high)) }).collect(),
+            zero_at,
+        });
+    }
     Chart {
         series,
         first_year: d.years.first().copied().unwrap_or(2025),
@@ -339,9 +404,18 @@ pub fn model(v: &Values, log: bool, t: &T) -> Chart {
         log,
         axis: Axis::Count,
         bands: Vec::new(),
+        areas,
         ticks: Vec::new(),
         year_notes: Vec::new(),
     }
+}
+
+/// The scenario's line of the three numbers added each year: the file's
+/// sentence (in the page's language) with the file's three numbers, as
+/// whole numbers, at their places.
+pub fn scenario_rates_line(s: &crate::data::types::AdditionsScenario, t: &T) -> String {
+    let whole = |x: f64| group_digits(x.round() as i64, t.thousands);
+    t.d(&s.rates_line).replace("{central}", &whole(s.added_each_year.central)).replace("{low}", &whole(s.added_each_year.low)).replace("{high}", &whole(s.added_each_year.high))
 }
 
 /// The statuses of the file that are drawn in each style, in the file's own
@@ -403,6 +477,8 @@ pub struct HoverRow {
     /// Where the point is on the drawing.
     pub x: f64,
     pub y: f64,
+    /// The row of a shaded band: it has no point, and no ring is drawn for it.
+    pub band: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -445,7 +521,8 @@ fn round_step(max: f64, most: usize) -> f64 {
 
 impl Chart {
     fn y_max_data(&self) -> f64 {
-        self.series.iter().flat_map(|s| s.points.iter().map(|p| p.y)).fold(0.0, f64::max)
+        let lines = self.series.iter().flat_map(|s| s.points.iter().map(|p| p.y));
+        lines.chain(self.areas.iter().flat_map(|a| a.points.iter().map(|p| p.high))).fold(0.0, f64::max)
     }
 
     /// The top of the vertical axis and the values of its ticks.
@@ -523,7 +600,7 @@ impl Chart {
     /// The read-out for a year: a row for each series that has the year.
     pub fn hover(&self, l: &Layout, year: i32) -> Option<Hover> {
         let (top, _) = self.y_ticks();
-        let rows: Vec<HoverRow> = self
+        let mut rows: Vec<HoverRow> = self
             .series
             .iter()
             .filter_map(|s| {
@@ -536,9 +613,16 @@ impl Chart {
                     x: self.x_of(l, year as f64),
                     // a value the scale cannot place is read at the foot of the plot
                     y: self.y_of(l, top, p.y).unwrap_or(l.pad_t + l.plot_h()),
+                    band: false,
                 })
             })
             .collect();
+        // a band: its two ends for the year, after the lines
+        for a in &self.areas {
+            if let Some(p) = a.points.iter().find(|p| p.year == year) {
+                rows.push(HoverRow { colour: COLOUR_SCENARIO_BAND.to_string(), label: a.label.clone(), value: p.value.clone(), detail: String::new(), x: self.x_of(l, year as f64), y: l.pad_t + l.plot_h(), band: true });
+            }
+        }
         if rows.is_empty() {
             return None;
         }
@@ -605,6 +689,22 @@ impl Chart {
             let x = self.x_of(l, *year as f64);
             let _ = write!(s, "<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{y1:.1}\" stroke=\"#555555\" stroke-width=\"1\"/>", y1 - 7.0);
         }
+        // the shaded bands, under the lines: up along the high end, back along the low end; a
+        // value the scale cannot place (the 0 of the start, on the logarithmic scale) is left out
+        for area in &self.areas {
+            let place = |year: i32, value: f64| Some((self.x_of(l, year as f64), self.y_of(l, top, value)?));
+            let zero = area.zero_at.and_then(|year| place(year, 0.0));
+            let high: Vec<(f64, f64)> = area.points.iter().filter_map(|p| place(p.year, p.high)).collect();
+            let low: Vec<(f64, f64)> = area.points.iter().filter_map(|p| place(p.year, p.low)).collect();
+            if high.len() < 2 || low.len() != high.len() {
+                continue;
+            }
+            let mut path = String::new();
+            for (i, (x, y)) in zero.iter().chain(&high).chain(low.iter().rev()).enumerate() {
+                let _ = write!(path, "{}{x:.1} {y:.1}", if i == 0 { "M" } else { "L" });
+            }
+            let _ = write!(s, "<path class=\"area\" d=\"{path}Z\" fill=\"{}\" fill-opacity=\"{SCENARIO_BAND_OPACITY}\" stroke=\"none\"/>", safe_colour(&area.colour));
+        }
         // the lines: runs of segments of one style; the sum last, on top
         let mut order: Vec<&Series> = self.series.iter().filter(|s| !s.strong).collect();
         order.extend(self.series.iter().filter(|s| s.strong));
@@ -614,6 +714,15 @@ impl Chart {
             let placed: Vec<(usize, f64, f64)> =
                 series.points.iter().enumerate().filter_map(|(i, p)| Some((i, self.x_of(l, p.year as f64), self.y_of(l, top, p.y)?))).collect();
             let mut joined = vec![false; series.points.len()];
+            // a series that is 0 by its definition a year before its first point: the line starts there
+            if let (Some(zero), Some((0, bx, by))) = (series.zero_at.and_then(|year| Some((self.x_of(l, year as f64), self.y_of(l, top, 0.0)?))), placed.first().copied()) {
+                let _ = write!(
+                    s,
+                    "<path d=\"M{:.1} {:.1}L{bx:.1} {by:.1}\" fill=\"none\" stroke=\"{colour}\" stroke-width=\"{width}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+                    zero.0, zero.1
+                );
+                joined[0] = true;
+            }
             let mut path = String::new();
             let mut path_kind: Option<LineKind> = None;
             let flush = |s: &mut String, path: &mut String, kind: Option<LineKind>| {
@@ -670,7 +779,7 @@ impl Chart {
             l.pad_t + l.plot_h(),
             x = hover.x
         );
-        for row in &hover.rows {
+        for row in hover.rows.iter().filter(|row| !row.band) {
             let _ = write!(s, "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"4.5\" fill=\"{}\" stroke=\"#ffffff\" stroke-width=\"2\"/>", row.x, row.y, safe_colour(&row.colour));
         }
         s
@@ -683,6 +792,30 @@ pub struct LegendItem {
     pub colour: String,
     pub kind: LineKind,
     pub label: String,
+    /// Not a line: a shaded band (its sample is a block of the band's wash).
+    pub band: bool,
+}
+
+impl LegendItem {
+    /// The item of a line.
+    pub fn line(colour: String, kind: LineKind, label: String) -> Self {
+        LegendItem { colour, kind, label, band: false }
+    }
+
+    /// The items of a chart: its lines, each drawn solid, then its bands.
+    pub fn of_chart(chart: &Chart) -> Vec<LegendItem> {
+        let lines = chart.series.iter().map(|s| LegendItem::line(s.colour.clone(), LineKind::Solid, s.label.clone()));
+        lines.chain(chart.areas.iter().map(|a| LegendItem { colour: a.colour.clone(), kind: LineKind::Solid, label: a.label.clone(), band: true })).collect()
+    }
+
+    /// The sample as SVG elements, `width` units long, at (`x`, `y`): a line in its style, or a block of the band's wash.
+    pub fn sample(&self, x: f64, y: f64, width: f64) -> String {
+        if self.band {
+            format!("<rect x=\"{x:.1}\" y=\"{:.1}\" width=\"{width:.1}\" height=\"7\" fill=\"{}\" fill-opacity=\"{SCENARIO_BAND_OPACITY}\"/>", y - 3.5, safe_colour(&self.colour))
+        } else {
+            sample_svg(&self.colour, self.kind, x, y, width)
+        }
+    }
 }
 
 /// The sample of a line as SVG elements, `width` units long, at (`x`, `y`).
@@ -763,13 +896,13 @@ pub fn export_svg(chart: &Chart, e: &Export, t: &T) -> (String, f64, f64) {
             x = margin;
             y += 19.0;
         }
-        let _ = write!(body, "{}", sample_svg(&item.colour, item.kind, x, y + 8.0, 26.0));
+        let _ = write!(body, "{}", item.sample(x, y + 8.0, 26.0));
         let _ = write!(body, "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12.5\" fill=\"{INK}\">{}</text>", x + 33.0, y + 12.0, esc(&item.label));
         x += width;
     }
     y += 24.0;
     for item in &e.styles {
-        let _ = write!(body, "{}", sample_svg(&item.colour, item.kind, margin, y + 8.0, 26.0));
+        let _ = write!(body, "{}", item.sample(margin, y + 8.0, 26.0));
         for line in wrap(&item.label, per_line) {
             let _ = write!(body, "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"11.5\" fill=\"#333333\">{}</text>", margin + 33.0, y + 12.0, esc(&line));
             y += 16.0;
@@ -833,7 +966,7 @@ mod tests {
         assert!(c.series.iter().all(|s| s.points.iter().all(|p| !p.value.contains('.'))));
         assert_eq!(rate_label("automobiles_light_trucks_personal_use_per_1000", t), "Automobiles et camions légers, promenade (usage personnel)");
         let d = model(&v, false, t);
-        assert_eq!(d.series.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["points sur la carte selon le modèle", "essence, diésel et autres", "hybrides (y compris rechargeables)", "électriques à batterie"]);
+        assert_eq!(d.series.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["points sur la carte selon le modèle", "essence, diésel et autres", "hybrides (y compris rechargeables)", "électriques à batterie", "véhicules ajoutés après 2025 et toujours immatriculés (un scénario)"]);
         assert_eq!(a_fr.svg_body(&l, t).replace(&format!("{NNBSP}k"), "K").replace(&format!("{NNBSP}M"), "M").replace(',', "."), a_en.svg_body(&l, &EN));
     }
 
@@ -1040,6 +1173,207 @@ mod tests {
         println!("(d) the model after 2025: {n} points equal values.json (the total and 3 classes x 42 year ends)");
     }
 
+    /// The scenario of vehicles added after 2025 on the chart of the model: its line and its band
+    /// are the file's numbers, each the whole number nearest; the read-out gives the central value
+    /// and the band's two ends; the three numbers of its line are read in the file.
+    #[test]
+    fn the_scenario_equals_values_json() {
+        use crate::i18n::{fr, register_data_texts, NNBSP};
+        let v = values();
+        let raw = raw();
+        let sc = &raw["model_after_2025"]["additions_scenario"];
+        let floats = |x: &serde_json::Value| -> Vec<f64> { x.as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect() };
+        let years: Vec<i64> = sc["years"].as_array().unwrap().iter().map(|y| y.as_i64().unwrap()).collect();
+        assert_eq!(years, (2026..=2066).collect::<Vec<i64>>());
+        let (central, low, high) = (floats(&sc["added_and_still_registered"]["central"]), floats(&sc["added_and_still_registered"]["low"]), floats(&sc["added_and_still_registered"]["high"]));
+        let l = Layout::WIDE;
+        for log in [false, true] {
+            let chart = model(&v, log, &EN);
+            // the four lines of before, unchanged, then the scenario's line; one band
+            assert_eq!(chart.series.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["dots in the model’s picture", "gasoline, diesel and other", "hybrid (incl. plug-in)", "battery-electric", sc["label"].as_str().unwrap()]);
+            assert_eq!(chart.series[4].label, "vehicles added after 2025 and still registered (a scenario)");
+            let line = &chart.series[4];
+            assert_eq!((line.colour.as_str(), line.strong, line.zero_at), ("#8a4fbf", false, Some(2025)));
+            assert_eq!(line.points.len(), 41);
+            for ((p, y), x) in line.points.iter().zip(&years).zip(&central) {
+                assert_eq!((p.year as i64, p.y, p.kind), (*y, *x, LineKind::Solid));
+                assert_eq!(p.value, group_digits(x.round() as i64, ","));
+            }
+            assert_eq!(chart.areas.len(), 1);
+            let band = &chart.areas[0];
+            assert_eq!((band.label.as_str(), band.colour.as_str(), band.zero_at), ("between the lowest and the highest year counted, 2012–2024", "#8a4fbf", Some(2025)));
+            assert_eq!(band.points.len(), 41);
+            for (((p, y), lo), hi) in band.points.iter().zip(&years).zip(&low).zip(&high) {
+                assert_eq!((p.year as i64, p.low, p.high), (*y, *lo, *hi));
+                assert_eq!(p.value, format!("{} – {}", group_digits(lo.round() as i64, ","), group_digits(hi.round() as i64, ",")));
+                assert!(p.low < p.high);
+            }
+            // the read-out of 2033: the five lines, then the band's two ends, as whole numbers
+            let h = chart.hover(&l, 2033).unwrap();
+            assert_eq!(h.rows.len(), 6);
+            assert_eq!((h.rows[0].value.as_str(), h.rows[4].value.as_str(), h.rows[5].value.as_str()), ("1,242,422", "1,337,585", "1,118,072 – 1,445,021"));
+            assert_eq!((h.rows[4].label.as_str(), h.rows[5].label.as_str()), (line.label.as_str(), band.label.as_str()));
+            assert!(h.rows[5].band && h.rows[..5].iter().all(|r| !r.band));
+            assert_eq!(chart.svg_hover(&l, &h).matches("<circle").count(), 5);
+            // the two traces cross between the ends of 2032 and 2033 (the file's numbers)
+            let at = |year: i32| (chart.series[0].points.iter().find(|p| p.year == year).unwrap().y, line.points.iter().find(|p| p.year == year).unwrap().y);
+            assert!(at(2032).1 < at(2032).0 && at(2033).1 > at(2033).0);
+            // the end of 2025 is not a year of the scenario's table: no row for it in the read-out
+            let h = chart.hover(&l, 2025).unwrap();
+            assert_eq!(h.rows.len(), 4);
+            assert_eq!(chart.hover(&l, 2066).unwrap().rows[4].value, "2,677,482");
+            assert_eq!((chart.first_year, chart.last_year), (2025, 2066));
+        }
+        println!("the scenario: 41 year ends x (the central trace and the two ends of its band) equal values.json; read-out of 2033: 1,337,585 and 1,118,072 – 1,445,021");
+        // the line of the three numbers added each year: the file's sentence with the file's numbers
+        let s = v.model_after_2025.additions_scenario.as_ref().unwrap();
+        let each = &sc["added_each_year"];
+        assert_eq!((each["central"].as_f64(), each["low"].as_i64(), each["high"].as_i64()), (Some(183932.462), Some(153_747), Some(198_706)));
+        assert_eq!((s.added_each_year.central, s.added_each_year.low, s.added_each_year.high), (183932.462, 153_747.0, 198_706.0));
+        assert_eq!(
+            scenario_rates_line(s, &EN),
+            "Vehicles added each year in the scenario: 183,932 (the average counted in 2012–2024); band: 153,747 (the lowest year, 2020) to 198,706 (the highest year, 2015)."
+        );
+        for digits in ["183,932", "153,747", "198,706"] {
+            assert!(!s.rates_line.contains(digits), "a number of the line is typed in the file's sentence");
+        }
+        assert_eq!(s.fixed_line, "A scenario, not a forecast: vehicles added each year at the average counted in 2012–2024, leaving at the model's rates.");
+        assert_eq!(s.traces_note, "Both traces follow vehicles under 40 years of age; the two traces are not added together.");
+        // in French: the file's French, typeset, with the numbers written the French way
+        register_data_texts(&v.fr);
+        let t = fr();
+        assert_eq!(
+            scenario_rates_line(s, t),
+            format!("Véhicules ajoutés chaque année dans le scénario{NNBSP}: 183{NNBSP}932 (la moyenne dénombrée de 2012 à 2024){NNBSP}; fourchette{NNBSP}: de 153{NNBSP}747 (l'année la plus basse, 2020) à 198{NNBSP}706 (l'année la plus haute, 2015).")
+        );
+        assert_eq!(t.d(&s.fixed_line), format!("Un scénario, non une prévision{NNBSP}: des véhicules ajoutés chaque année à la moyenne dénombrée de 2012 à 2024, qui quittent aux taux du modèle."));
+        assert_eq!(t.d(&s.traces_note), format!("Les deux tracés suivent des véhicules de moins de 40 ans{NNBSP}; les deux tracés ne sont pas additionnés."));
+        let d = model(&v, false, t);
+        assert_eq!(d.areas[0].label, "entre l'année la plus basse et l'année la plus haute dénombrées, 2012–2024");
+        let h = d.hover(&l, 2033).unwrap();
+        assert_eq!((h.rows[4].value.clone(), h.rows[5].value.clone()), (format!("1{NNBSP}337{NNBSP}585"), format!("1{NNBSP}118{NNBSP}072 – 1{NNBSP}445{NNBSP}021")));
+        // none of the words ruled out, in either language, in any text of the scenario
+        for text in [&s.label, &s.band_label, &s.fixed_line, &s.rates_line, &s.traces_note, &EN.chart_d_title.to_string(), &EN.m.model_scenario.to_string()] {
+            let lower = format!(" {} ", text.to_lowercase());
+            assert!(!lower.contains("projection") && !lower.contains("expected") && !lower.contains(" will "), "{text}");
+        }
+        for text in [t.d(&s.label).into_owned(), t.d(&s.band_label).into_owned(), t.d(&s.fixed_line).into_owned(), t.d(&s.rates_line).into_owned(), t.d(&s.traces_note).into_owned(), t.chart_d_title.to_string(), t.m.model_scenario.to_string()] {
+            let lower = text.to_lowercase();
+            assert!(!lower.contains("projection") && !lower.contains("prévu"), "{text}");
+        }
+        assert_eq!(EN.chart_d_title, "After 2025: the vehicles of 2025 that remain, and a scenario of vehicles added");
+        assert_eq!(t.chart_d_title, format!("Après 2025{NNBSP}: les véhicules de 2025 qui restent, et un scénario de véhicules ajoutés"));
+    }
+
+    /// The two traces are never added: no series or band of the chart is their sum, at any year
+    /// end, for any of the three numbers added each year; no read-out and no exported picture
+    /// holds a number of that sum; nothing is named a sum or a total.
+    #[test]
+    fn no_sum_of_the_two_traces() {
+        let v = values();
+        let s = v.model_after_2025.additions_scenario.as_ref().unwrap();
+        let d = &v.model_after_2025.dots_in_the_picture;
+        let remaining = |year: i32| d.years.iter().position(|y| *y == year).map(|i| d.remaining[i] as f64).unwrap();
+        // the sums this test rules out (computed here only, to look for them). At the end of 2066
+        // no vehicle of 2025 remains, so a « sum » there is the scenario's own number: that year
+        // end cannot tell a sum from a trace and is left out of the search.
+        let last = *s.years.last().unwrap();
+        assert_eq!((last, remaining(last)), (2066, 0.0));
+        assert!(s.years.iter().filter(|y| **y != last).all(|y| remaining(*y) > 100.0));
+        let reg = &s.added_and_still_registered;
+        let sums: Vec<Vec<f64>> = [&reg.central, &reg.low, &reg.high].iter().map(|trace| s.years.iter().zip(trace.iter()).map(|(&y, &x)| remaining(y) + x).collect()).collect();
+        let l = Layout::WIDE;
+        let mut looked = 0;
+        for log in [false, true] {
+            let chart = model(&v, log, &EN);
+            assert_eq!((chart.series.len(), chart.areas.len()), (5, 1));
+            let mut drawn: Vec<Vec<f64>> = chart.series.iter().map(|series| s.years.iter().map(|y| series.points.iter().find(|p| p.year == *y).map(|p| p.y).unwrap_or(f64::NAN)).collect()).collect();
+            drawn.push(chart.areas[0].points.iter().map(|p| p.low).collect());
+            drawn.push(chart.areas[0].points.iter().map(|p| p.high).collect());
+            for (i, values) in drawn.iter().enumerate() {
+                for sum in &sums {
+                    let near = values.iter().zip(sum).zip(&s.years).filter(|((a, b), y)| **y != last && (**a - **b).abs() < 1.0).count();
+                    assert_eq!(near, 0, "series {i} equals the sum of the two traces at {near} year end(s)");
+                    looked += 1;
+                }
+            }
+            for name in chart.series.iter().map(|x| &x.label).chain(chart.areas.iter().map(|a| &a.label)) {
+                let lower = name.to_lowercase();
+                assert!(!lower.contains("sum") && !lower.contains("total") && !lower.contains("together") && !lower.contains("fleet"), "{name}");
+            }
+            // the read-out of every year, and the exported picture with every text of the card
+            let e = Export {
+                title: EN.chart_d_title.into(),
+                lead: vec![v.model_after_2025.fixed_line.clone(), s.fixed_line.clone()],
+                legend: LegendItem::of_chart(&chart),
+                notes: vec![scenario_rates_line(s, &EN), s.traces_note.clone()],
+                ..Export::default()
+            };
+            let (doc, _, _) = export_svg(&chart, &e, &EN);
+            assert_eq!(e.legend.len(), 6);
+            assert!(e.legend[5].band && e.legend[..5].iter().all(|item| !item.band));
+            assert!(doc.contains(&s.label) && doc.contains(&s.band_label) && doc.contains("183,932") && doc.contains("fill-opacity=\"0.2\""));
+            for (k, &year) in s.years.iter().enumerate().filter(|(_, y)| **y != last) {
+                let h = chart.hover(&l, year).unwrap();
+                let read: String = h.rows.iter().map(|r| format!("{} {} {}", r.label, r.value, r.detail)).chain(h.notes.iter().cloned()).collect::<Vec<_>>().join(" | ");
+                for sum in &sums {
+                    let text = group_digits(sum[k].round() as i64, ",");
+                    assert!(!read.contains(&text), "the read-out of {year} holds {text}");
+                    assert!(!doc.contains(&text), "the exported picture holds {text}");
+                    looked += 1;
+                }
+            }
+        }
+        println!("no sum of the two traces: {looked} comparisons (3 sums x 7 drawn series, and 3 sums x 40 read-outs and the exported picture, on both scales; the end of 2066, where no vehicle of 2025 remains, apart)");
+    }
+
+    /// The scenario on the two scales: on the linear scale its line and its band start from 0 at
+    /// the end of 2025; on the logarithmic scale, where 0 has no place, they start at the end of 2026.
+    #[test]
+    fn the_scenario_on_the_logarithmic_scale() {
+        let v = values();
+        let l = Layout::WIDE;
+        let lin = model(&v, false, &EN);
+        let log = model(&v, true, &EN);
+        let (top_lin, ticks_lin) = lin.y_ticks();
+        assert_eq!((top_lin, ticks_lin.len()), (3_000_000.0, 7));
+        let (top_log, ticks_log) = log.y_ticks();
+        assert_eq!((top_log, ticks_log.len()), (10_000_000.0, 8));
+        let foot = l.pad_t + l.plot_h();
+        let (x25, x26) = (lin.x_of(&l, 2025.0), lin.x_of(&l, 2026.0));
+        assert_eq!(x25, l.pad_l);
+        let first = lin.series[4].points[0].y;
+        let stroke = "stroke=\"#8a4fbf\"";
+        // linear: one short path from (2025, 0) to the first point, and the band's outline starts at (2025, 0)
+        let body = lin.svg_body(&l, &EN);
+        let from_zero = format!("<path d=\"M{x25:.1} {foot:.1}L{x26:.1} {:.1}\" fill=\"none\" {stroke}", lin.y_of(&l, top_lin, first).unwrap());
+        assert_eq!(body.matches(&from_zero).count(), 1, "{from_zero}");
+        assert_eq!(body.matches("<path class=\"area\"").count(), 1);
+        assert!(body.contains(&format!("<path class=\"area\" d=\"M{x25:.1} {foot:.1}L{x26:.1} ")));
+        assert_eq!(body.matches(stroke).count(), 2);
+        // logarithmic: 0 has no place; the line and the band start at the end of 2026
+        assert_eq!(log.y_of(&l, top_log, 0.0), None);
+        let body = log.svg_body(&l, &EN);
+        assert_eq!(body.matches(stroke).count(), 1);
+        let y26 = log.y_of(&l, top_log, first).unwrap();
+        assert!(body.contains(&format!("<path d=\"M{x26:.1} {y26:.1}L")) && !body.contains(&format!("M{x25:.1} {foot:.1}L{x26:.1}")));
+        let high26 = log.y_of(&l, top_log, log.areas[0].points[0].high).unwrap();
+        assert!(body.contains(&format!("<path class=\"area\" d=\"M{x26:.1} {high26:.1}L")));
+        // the band lies inside the plot on both scales, and the line inside the band
+        for (chart, top) in [(&lin, top_lin), (&log, top_log)] {
+            for (p, a) in chart.series[4].points.iter().zip(&chart.areas[0].points) {
+                let (y, y_low, y_high) = (chart.y_of(&l, top, p.y).unwrap(), chart.y_of(&l, top, a.low).unwrap(), chart.y_of(&l, top, a.high).unwrap());
+                assert!(l.pad_t <= y_high && y_high < y && y < y_low && y_low <= foot);
+            }
+        }
+        // a chart without the scenario (a file written before it): the four lines of before, no band
+        let mut old = v.clone();
+        old.model_after_2025.additions_scenario = None;
+        let chart = model(&old, false, &EN);
+        assert_eq!((chart.series.len(), chart.areas.len()), (4, 0));
+        assert!(!chart.svg_body(&l, &EN).contains("#8a4fbf"));
+    }
+
     #[test]
     fn the_drawing() {
         let v = values();
@@ -1082,8 +1416,8 @@ mod tests {
         let e = Export {
             title: "T & <t>".into(),
             lead: vec!["lead".into()],
-            legend: chart.series.iter().map(|s| LegendItem { colour: s.colour.clone(), kind: LineKind::Solid, label: s.label.clone() }).collect(),
-            styles: vec![LegendItem { colour: INK.into(), kind: LineKind::Dotted, label: "« a model »".into() }],
+            legend: LegendItem::of_chart(&chart),
+            styles: vec![LegendItem::line(INK.into(), LineKind::Dotted, "« a model »".into())],
             notes: vec!["note ".repeat(60)],
             source: "the source".into(),
             signature: "OpenMobilityData MTL".into(),
@@ -1107,7 +1441,7 @@ mod tests {
         let island = rates(&v, 0, &EN).unwrap();
         let h = island.hover(&l, 2025).unwrap();
         assert_eq!(h.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), vec!["All vehicles", "Automobiles and light trucks, every use", "Automobiles and light trucks, personal use", "Automobiles, trucks and buses (four wheels or more)"]);
-        let e = Export { title: "c".into(), legend: island.series.iter().map(|s| LegendItem { colour: s.colour.clone(), kind: LineKind::Solid, label: s.label.clone() }).collect(), ..Export::default() };
+        let e = Export { title: "c".into(), legend: LegendItem::of_chart(&island), ..Export::default() };
         let (doc, _, _) = export_svg(&island, &e, &EN);
         assert!(doc.contains("Régie, total (context, not joined)") && doc.contains("Automobiles, trucks and buses (four wheels or more)"));
         assert!(!doc.contains("per_1000") && !doc.contains("per 1000"));

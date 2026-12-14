@@ -124,6 +124,39 @@ pub struct ModelAfter {
     /// The sentence shown wherever the model's numbers are shown.
     pub fixed_line: String,
     pub dots_in_the_picture: ModelDots,
+    /// A scenario of vehicles added after 2025, for the chart of the model
+    /// only (never the map). `None` with a file written before it existed.
+    #[serde(default)]
+    pub additions_scenario: Option<AdditionsScenario>,
+}
+
+/// The scenario of vehicles added after 2025 and still registered: a
+/// constant number added each year, each vehicle leaving at the model's
+/// rates. It is never added to `ModelDots::remaining`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AdditionsScenario {
+    /// The name of the trace, and of its band.
+    pub label: String,
+    pub band_label: String,
+    /// The sentence shown wherever the scenario's numbers are shown.
+    pub fixed_line: String,
+    /// The line of the three numbers added each year, with their places
+    /// `{central}`, `{low}`, `{high}`.
+    pub rates_line: String,
+    pub traces_note: String,
+    /// The year ends (the first is the year after the model's first).
+    pub years: Vec<i32>,
+    pub added_each_year: ScenarioRates<f64>,
+    pub added_and_still_registered: ScenarioRates<Vec<f64>>,
+}
+
+/// A value for the central number added each year and for the two ends of
+/// its band.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ScenarioRates<V> {
+    pub central: V,
+    pub low: V,
+    pub high: V,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -174,7 +174,7 @@ fn ChartCard(
     let sample = |item: &LegendItem| {
         format!(
             "<svg viewBox=\"0 0 34 12\" width=\"34\" height=\"12\" aria-hidden=\"true\"><rect x=\"0.5\" y=\"1.5\" width=\"33\" height=\"9\" rx=\"4.5\" fill=\"#ffffff\" stroke=\"#555555\" stroke-width=\"1\"/>{}</svg>",
-            charts::sample_svg(&item.colour, item.kind, 5.0, 6.0, 24.0)
+            item.sample(5.0, 6.0, 24.0)
         )
     };
     // what is under the title, and what is under the drawing, each as one block of HTML
@@ -251,7 +251,7 @@ fn ChartCard(
 }
 
 fn series_legend(chart: &Option<Chart>) -> Vec<LegendItem> {
-    chart.as_ref().map(|c| c.series.iter().map(|s| LegendItem { colour: s.colour.clone(), kind: LineKind::Solid, label: s.label.clone() }).collect()).unwrap_or_default()
+    chart.as_ref().map(LegendItem::of_chart).unwrap_or_default()
 }
 
 /// The Charts tab.
@@ -305,7 +305,7 @@ pub fn ChartsView() -> AnyView {
                     label.push(' ');
                     label.push_str(t.model_not_forecast);
                 }
-                LegendItem { colour: INK.to_string(), kind, label: t.set(label) }
+                LegendItem::line(INK.to_string(), kind, t.set(label))
             })
             .collect()
     });
@@ -377,7 +377,18 @@ pub fn ChartsView() -> AnyView {
         Some(charts::model(&v, log_d.get() == 1, t()))
     });
     let lead_d = Signal::derive(move || {
-        state.values.get().map(|v| vec![t().d(&v.model_after_2025.fixed_line).into_owned(), format!("{} · {} · {}", t().model_count_label, t().d(&v.model_after_2025.territory), t().at_year_end)]).unwrap_or_default()
+        state
+            .values
+            .get()
+            .map(|v| {
+                let m = &v.model_after_2025;
+                // the model's fixed line, then the scenario's, wherever the scenario's numbers are shown
+                let mut lead = vec![t().d(&m.fixed_line).into_owned()];
+                lead.extend(m.additions_scenario.as_ref().map(|s| t().d(&s.fixed_line).into_owned()));
+                lead.push(format!("{} · {} · {}", t().model_count_label, t().d(&m.territory), t().at_year_end));
+                lead
+            })
+            .unwrap_or_default()
     });
     let notes_d = Signal::derive(move || {
         let Some(v) = state.values.get() else {
@@ -387,6 +398,11 @@ pub fn ChartsView() -> AnyView {
         let mut notes = Vec::new();
         if let (Some(year), Some(n)) = (d.years.first(), d.leaving_age40_at_start.first()) {
             notes.push(format!("{} {year}, {}, {}", t().left_out_a, group_digits(*n, t().thousands), t().left_out_b));
+        }
+        if let Some(s) = &v.model_after_2025.additions_scenario {
+            // the numbers added each year, read in the file; then that the two traces are not added
+            notes.push(charts::scenario_rates_line(s, t()));
+            notes.push(t().d(&s.traces_note).into_owned());
         }
         if log_d.get() == 1 {
             notes.push(t().log_zero_note.to_string());

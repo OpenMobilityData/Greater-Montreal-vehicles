@@ -308,6 +308,8 @@ pub struct M {
     pub model: [&'static str; 5],
     /// Around the two numbers of the file: « … at the end of 2025, 14,568, are left out of the model entirely: the number shown becomes 2,562,510. »
     pub model_left_out_c: &'static str,
+    /// The scenario of vehicles added after 2025 that the chart of the model also shows (PROPOSED text).
+    pub model_scenario: &'static str,
 
     pub roads_h: &'static str,
     pub roads: [&'static str; 3],
@@ -412,7 +414,7 @@ pub const EN: T = T {
     chart_a_title: "The long record",
     chart_b_title: "Fuel classes",
     chart_c_title: "Vehicles per 1,000 residents",
-    chart_d_title: "After 2025: the model",
+    chart_d_title: "After 2025: the vehicles of 2025 that remain, and a scenario of vehicles added",
     at_year_end: "at the end of the year",
     scale: "Scale",
     scale_linear: "linear",
@@ -527,6 +529,7 @@ pub const EN_M: M = M {
         "The vehicles already aged 40 or more at the end of",
     ],
     model_left_out_c: "are left out of the model entirely: the number shown becomes",
+    model_scenario: "The chart also shows a scenario of vehicles added after 2025 and still registered: a constant number added each year, the mean of the net additions counted by model-year cohort in 2012–2024, each leaving at the model’s rates and at the latest at 40 years of age. It is a scenario, not a forecast; the map does not show it.",
 
     roads_h: "The autoroutes",
     roads: [
@@ -651,7 +654,7 @@ const FR_PLAIN: T = T {
     chart_a_title: "La longue série",
     chart_b_title: "Catégories de carburant",
     chart_c_title: "Véhicules pour 1 000 habitants",
-    chart_d_title: "Après 2025 : le modèle",
+    chart_d_title: "Après 2025 : les véhicules de 2025 qui restent, et un scénario de véhicules ajoutés",
     at_year_end: "à la fin de l’année",
     scale: "Échelle",
     scale_linear: "linéaire",
@@ -766,6 +769,7 @@ const FR_PLAIN_M: M = M {
         "Les véhicules ayant déjà 40 ans ou plus à la fin de",
     ],
     model_left_out_c: "sont entièrement laissés de côté par le modèle : le nombre affiché devient",
+    model_scenario: "Le graphique montre aussi un scénario de véhicules ajoutés après 2025 et toujours immatriculés : un nombre constant ajouté chaque année, la moyenne des ajouts nets dénombrés par cohorte d’année modèle de 2012 à 2024, chacun quittant aux taux du modèle et au plus tard à 40 ans. C’est un scénario, non une prévision ; la carte ne le montre pas.",
 
     roads_h: "Les autoroutes",
     roads: [
@@ -994,6 +998,7 @@ impl M {
             model_h: f(self.model_h),
             model: self.model.map(f),
             model_left_out_c: f(self.model_left_out_c),
+            model_scenario: f(self.model_scenario),
             roads_h: f(self.roads_h),
             roads: self.roads.map(f),
             roads_pieces: f(self.roads_pieces),
