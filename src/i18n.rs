@@ -418,7 +418,7 @@ pub const EN: T = T {
         ("automobiles_trucks_buses_per_1000", "Automobiles, trucks and buses (four wheels or more)"),
         ("context_regie_three_categories_per_1000", "Régie, three categories (context, not joined)"),
         ("context_regie_total_per_1000", "Régie, total (context, not joined)"),
-        ("per_1000_residents", "per 1000 residents"),
+        ("per_1000_residents", "Automobiles and light trucks, every use"),
     ],
     fallback_note: "The municipalities are shown without the dots and the autoroutes.",
     density_unit: "vehicles per km²",
@@ -471,7 +471,7 @@ pub const EN_M: M = M {
     drawn_solid: "solid line",
     drawn_dashed: "dashed line",
     drawn_dotted: "dotted line",
-    status_1956: "For 1956 the chart follows the public table’s status, an estimate from published counts of a larger area; the video’s line draws that year dashed.",
+    status_1956: "For 1956 the chart follows the public table’s status, an estimate from published counts of a larger area; the video’s line draws that year as an interpolated value.",
 
     dots_h: "Where the dots are",
     dots: [

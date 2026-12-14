@@ -21,6 +21,9 @@ use crate::data::types::{decode_points, DeltaPolygon, Outlines};
 /// The fine outlines are fetched and used when the scale goes below this
 /// many metres a CSS pixel.
 pub const FINE_BELOW_M_PER_PX: f64 = 20.0;
+/// The bit of the stencil buffer that marks the territory of the 82 in a
+/// frame with the satellite image (the water's fill uses the bit 1).
+const TERRITORY_BIT: u32 = 2;
 
 // ---------------------------------------------------------------- lines
 
@@ -611,11 +614,43 @@ impl Basemap {
     /// The two halves of `draw_fills`, for the map of dots with the satellite
     /// image under it and the app's own water kept over the image: the land
     /// of the 82 first, then (the image drawn meanwhile) the water.
+    /// The land's fill here also sets a bit of the stencil buffer over the
+    /// territory of the 82 (the municipalities' polygons hold the water
+    /// inside their limits: together they are the territory), for `draw_veil`.
     pub fn draw_land(&self, gl: &Gl, scale: f64, centre: [f32; 2], k: [f32; 2]) {
         let Some(level) = self.level(scale) else {
             return;
         };
+        gl.enable(Gl::STENCIL_TEST);
+        gl.stencil_mask(TERRITORY_BIT);
+        gl.stencil_func(Gl::ALWAYS, TERRITORY_BIT as i32, TERRITORY_BIT);
+        gl.stencil_op(Gl::KEEP, Gl::KEEP, Gl::REPLACE);
         self.fill_land(gl, &self.program, level, centre, Placing::Flat(k), LAND);
+        gl.disable(Gl::STENCIL_TEST);
+    }
+
+    /// A veil of one colour at an opacity over the whole canvas but the
+    /// territory of the 82 (where `draw_land` set its bit in this frame):
+    /// over the satellite image, so that the territory stays distinct.
+    /// Blending must be on; the blend function is the frame's again after it.
+    pub fn draw_veil(&self, gl: &Gl, colour: [f32; 3], opacity: f32) {
+        if opacity <= 0.0 {
+            return;
+        }
+        gl.use_program(Some(&self.program.program));
+        gl.uniform2f(self.program.u_centre.as_ref(), 0.0, 0.0);
+        gl.uniform2f(self.program.u_k.as_ref(), 1.0, 1.0);
+        gl.uniform3f(self.program.u_colour.as_ref(), colour[0], colour[1], colour[2]);
+        gl.enable(Gl::STENCIL_TEST);
+        gl.stencil_mask(0);
+        gl.stencil_func(Gl::NOTEQUAL, TERRITORY_BIT as i32, TERRITORY_BIT);
+        gl.stencil_op(Gl::KEEP, Gl::KEEP, Gl::KEEP);
+        // the fills' program writes an opaque colour: the opacity is the blend's constant
+        gl.blend_color(0.0, 0.0, 0.0, opacity.min(1.0));
+        gl.blend_func(Gl::CONSTANT_ALPHA, Gl::ONE_MINUS_CONSTANT_ALPHA);
+        self.cover.draw(gl);
+        gl.blend_func_separate(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA, Gl::ONE, Gl::ONE_MINUS_SRC_ALPHA);
+        gl.disable(Gl::STENCIL_TEST);
     }
 
     pub fn draw_water(&self, gl: &Gl, scale: f64, centre: [f32; 2], k: [f32; 2]) {

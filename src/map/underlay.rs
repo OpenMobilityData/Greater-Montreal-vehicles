@@ -36,6 +36,10 @@ pub const FADE_OUT_AT: f64 = 3.5;
 /// The image fades into the ground's own colours over this many metres
 /// inside the edge of its rectangle.
 pub const FEATHER_M: f64 = 2500.0;
+/// With the image on, what lies outside the 82 is veiled with the ground's
+/// own « outside » colour at this opacity, so that the territory stays
+/// distinct (the address can give another for comparing: `?satveil=0–1`).
+pub const VEIL: f64 = 0.5;
 /// At least this many tiles are kept on the graphics card (more when a view shows more).
 pub const TILE_CACHE: usize = 48;
 

@@ -437,6 +437,8 @@ struct MapCore {
     sat_water: gl::Water,
     /// The scales of its fade (the app's own, unless the address gave others).
     sat_fade: underlay::Fade,
+    /// The opacity of the veil over the satellite image outside the 82.
+    sat_veil: f64,
     /// Its description and its 40 m image were asked for.
     underlay_requested: bool,
     /// The 20 m tiles on their way (until they are on the graphics card).
@@ -856,7 +858,7 @@ impl MapCore {
     fn draw_density(&mut self, timed: bool) -> f64 {
         let t = self.density_time();
         let o = self.oblique_draw();
-        let frame = Frame { cam: self.cam, vp: self.vp, t, year0: self.year0, n_dots: 0.0, wide_scale: self.wide_scale, model: None, marked: Marked::Nothing, underlay: None };
+        let frame = Frame { cam: self.cam, vp: self.vp, t, year0: self.year0, n_dots: 0.0, wide_scale: self.wide_scale, model: None, marked: Marked::Nothing, underlay: None, veil: 0.0 };
         let Some(r) = &mut self.renderer else {
             return 0.0;
         };
@@ -937,7 +939,7 @@ impl MapCore {
             "on": self.sat, "ready": self.underlay_ready(), "wide_drawn": stats.wide, "tiles_drawn": stats.tiles, "tiles_missing": stats.missing,
             "alpha": stats.alpha, "tiles_loaded": loaded, "tiles_in_flight": self.tiles_in_flight.len(), "scale": self.cam.scale,
             "water": if self.sat_water == gl::Water::Image { "image" } else { "plain" }, "frames": self.underlay_frames.get(),
-            "fade": [self.sat_fade.out_at, self.sat_fade.full_at], "tiles_below": underlay::TILES_BELOW,
+            "fade": [self.sat_fade.out_at, self.sat_fade.full_at], "tiles_below": underlay::TILES_BELOW, "veil": self.sat_veil,
         });
         set_global("gmvUnderlay", &JsValue::from_str(&json.to_string()));
     }
@@ -979,6 +981,7 @@ impl MapCore {
             model: self.model_draw(),
             marked: self.marked(),
             underlay: self.sat.then_some(self.sat_water),
+            veil: self.sat_veil as f32,
         };
         let Some(r) = &mut self.renderer else {
             return 0.0;
@@ -1662,6 +1665,7 @@ impl MapHandle {
             sat: fragment.sat,
             sat_water: gl::Water::default(),
             sat_fade: underlay::FADE,
+            sat_veil: underlay::VEIL,
             underlay_requested: false,
             tiles_in_flight: Vec::new(),
             tiles_arrived: Vec::new(),
@@ -3091,6 +3095,13 @@ impl MapHandle {
     pub fn set_underlay_water(&self, water: gl::Water) {
         let mut core = self.0.core.borrow_mut();
         core.sat_water = water;
+        core.dirty = true;
+    }
+
+    /// Another strength for the veil over the satellite image outside the 82 (`?satveil=`, for comparing).
+    pub fn set_underlay_veil(&self, veil: f64) {
+        let mut core = self.0.core.borrow_mut();
+        core.sat_veil = veil.clamp(0.0, 1.0);
         core.dirty = true;
     }
 

@@ -132,6 +132,9 @@ pub struct Frame {
     /// The satellite image is drawn under the map of dots in this frame
     /// (switched on by the reader); and where the water is drawn then.
     pub underlay: Option<Water>,
+    /// With the satellite image: the opacity of the veil of the « outside »
+    /// colour drawn over it outside the 82 (0: none).
+    pub veil: f32,
 }
 
 /// With the satellite image under the map: what shows on the water.
@@ -273,16 +276,19 @@ impl Renderer {
             // the satellite image: over the land's fill (and over the water's, or under it), under everything else
             (Some(water), Some(layer)) if layer.has_wide() && layer.fade.at(f.cam.scale) > 0.0 => {
                 let view = f.cam.view(&f.vp);
+                // the land's fill also marks the territory of the 82, for the veil outside it
+                self.basemap.draw_land(gl, f.cam.scale, centre, k);
                 if water == Water::Plain {
-                    self.basemap.draw_land(gl, f.cam.scale, centre, k);
                     gl.enable(Gl::BLEND);
                     under = layer.draw(gl, centre, k, &view, f.cam.scale);
+                    self.basemap.draw_veil(gl, OUTSIDE, f.veil);
                     gl.disable(Gl::BLEND);
                     self.basemap.draw_water(gl, f.cam.scale, centre, k);
                 } else {
-                    self.basemap.draw_fills(gl, f.cam.scale, centre, k);
+                    self.basemap.draw_water(gl, f.cam.scale, centre, k);
                     gl.enable(Gl::BLEND);
                     under = layer.draw(gl, centre, k, &view, f.cam.scale);
+                    self.basemap.draw_veil(gl, OUTSIDE, f.veil);
                 }
             }
             _ => self.basemap.draw_fills(gl, f.cam.scale, centre, k),

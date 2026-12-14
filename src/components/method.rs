@@ -347,7 +347,7 @@ mod tests {
             assert!(html.contains(&format!("id=\"m-{id}\"")), "{id}");
         }
         // the two sentences added in the sixth review copy, as given (the app's apostrophe is the typographic one)
-        assert!(html.contains("For 1956 the chart follows the public table’s status, an estimate from published counts of a larger area; the video’s line draws that year dashed."));
+        assert!(html.contains("For 1956 the chart follows the public table’s status, an estimate from published counts of a larger area; the video’s line draws that year as an interpolated value."));
         assert!(html.contains("Where a postal area has more registered vehicles than its households account for, the excess is placed inside the outlines of that area’s non-residential buildings: in Old Montréal this puts dots on a pier of the Old Port."));
         // the satellite image's row and its limit (PROPOSED texts): what they say is what the image's own file says
         let u: crate::map::underlay::Meta = data("underlay/underlay.json");

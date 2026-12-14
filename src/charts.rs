@@ -1064,7 +1064,7 @@ mod tests {
         assert_eq!(rate_label("automobiles_trucks_buses_per_1000", &EN), "Automobiles, trucks and buses (four wheels or more)");
         assert_eq!(rate_label("context_regie_three_categories_per_1000", &EN), "Régie, three categories (context, not joined)");
         assert_eq!(rate_label("context_regie_total_per_1000", &EN), "Régie, total (context, not joined)");
-        assert_eq!(rate_label("per_1000_residents", &EN), "per 1000 residents");
+        assert_eq!(rate_label("per_1000_residents", &EN), "Automobiles and light trucks, every use");
         assert_eq!(rate_label("a_column_not_in_the_table", &EN), "a column not in the table");
         // the read-out and the exported picture carry the label, not the column's name
         let island = rates(&v, 0, &EN).unwrap();
