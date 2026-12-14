@@ -8,11 +8,15 @@
 //!
 //! The rules:
 //! - place names first (they are few): the 82 municipalities at wide and
-//!   middle scales, the 19 boroughs of Montréal from about 40 m a pixel;
+//!   middle scales, the larger ones only at the widest views and the others
+//!   as one zooms in (`municipal_names_at`); the 19 boroughs of Montréal
+//!   from about 40 m a pixel;
 //! - road names from about 6 m a pixel, in the file's order (by class, the
 //!   longest first), as many as the scale allows; a name is set along its
-//!   road, on a stretch of it that is on the screen, read from left to right
-//!   (never upside down);
+//!   road, on a stretch of it that is on the screen; along a line nearer
+//!   horizontal than vertical it reads from left to right, along a line
+//!   nearer vertical it reads from the bottom of the screen upward
+//!   (`reading_angle`); the rule is the screen's, not the north's;
 //! - a name already placed within 800 m is not placed again (a divided
 //!   boulevard is two roads of the same name);
 //! - no name overlaps another, a panel, or the edge of the free area.
@@ -34,6 +38,16 @@ pub const ROAD_NAMES_BELOW: f64 = 6.5;
 /// The boroughs' names below this scale; the municipalities' from this scale up.
 pub const BOROUGHS_BELOW: f64 = 40.5;
 pub const MUNICIPALITIES_FROM: f64 = 6.5;
+/// How many of the 82 municipalities may be named at a scale (metres a CSS
+/// pixel), counted from the largest by its vehicles of the last year the
+/// public table has: the larger ones only at the widest views, the others as
+/// one zooms in, all 82 well before the road names appear.
+pub const MUNICIPAL_NAMES: [(f64, usize); 3] = [(70.0, 12), (45.0, 24), (28.0, 45)];
+
+pub fn municipal_names_at(scale: f64) -> usize {
+    MUNICIPAL_NAMES.iter().find(|(from, _)| scale >= *from).map(|(_, n)| *n).unwrap_or(usize::MAX)
+}
+
 /// A name is not placed again within this distance, in metres.
 pub const SAME_NAME_M: f64 = 800.0;
 /// A place name longer than this many characters is set on two lines.
@@ -460,7 +474,37 @@ impl<'a> Path<'a> {
     }
 }
 
-/// An angle for text that reads from left to right: between −90° and 90°.
+/// A line this near the vertical (in degrees from it) is read from the bottom
+/// upward even where it leans to the left, the letters then lying up to this
+/// much past the vertical; a line that leans further to the left is read
+/// downward, from left to right, which keeps its letters upright.
+pub const PAST_VERTICAL_DEG: f32 = 20.0;
+
+/// The angle at which a name is set along a line of the screen that runs at
+/// `angle` (radians, clockwise on the screen, in either sense of the line):
+/// - a line nearer horizontal than vertical: read from left to right
+///   (between −45° and 45°);
+/// - a line nearer vertical than horizontal: read from the bottom of the
+///   screen upward (−90° is straight up), where that leaves the letters no
+///   more than `PAST_VERTICAL_DEG` past the vertical: between −90° −
+///   `PAST_VERTICAL_DEG` and −45°;
+/// - a steep line that leans further to the left (it runs down to the right,
+///   between 45° and 90° − `PAST_VERTICAL_DEG`): read downward, from left to
+///   right; read upward its letters would be upside down.
+///
+/// So a name is never upside down, and never read from the top downward
+/// along a line within `PAST_VERTICAL_DEG` of the vertical.
+pub fn reading_angle(angle: f32) -> f32 {
+    let a = upright(angle);
+    let steep_down = std::f32::consts::FRAC_PI_2 - PAST_VERTICAL_DEG.to_radians();
+    if a >= steep_down - 1e-6 {
+        a - std::f32::consts::PI
+    } else {
+        a
+    }
+}
+
+/// An angle between −90° (not included) and 90°: text along it is not upside down.
 fn upright(angle: f32) -> f32 {
     let mut a = angle;
     while a > std::f32::consts::FRAC_PI_2 {
@@ -483,8 +527,11 @@ fn along(path: &Path, s0: f32, width: f32, name: &str, font: f32, measure: &mut 
         return None;
     }
     let radius = font * 0.55;
+    // the sense in which the name is read along this stretch
+    let chord_angle = dy.atan2(dx);
+    let read = reading_angle(chord_angle);
     if path.stray(s0, s0 + width) <= 1.6 {
-        let angle = upright(dy.atan2(dx));
+        let angle = read;
         let (mx, my) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
         let n = ((width / (font * 0.7)).ceil() as usize).max(1);
         let (ux, uy) = (angle.cos(), angle.sin());
@@ -494,8 +541,10 @@ fn along(path: &Path, s0: f32, width: f32, name: &str, font: f32, measure: &mut 
         });
         return Some((vec![Run { text: name.to_string(), x: mx, y: my, angle }], discs.collect()));
     }
-    // along a bend: a character at a time, read from left to right
-    let forward = dx >= 0.0;
+    // along a bend: a character at a time, in the sense the rule gives for the stretch as a whole
+    let forward = (read - chord_angle).cos() > 0.0;
+    // a character may lean this far from upright: past the vertical where the name is read upward
+    let lean = if read.abs() > std::f32::consts::FRAC_PI_2 { 2.2 } else { 1.75 };
     let mut runs = Vec::new();
     let mut discs = Vec::new();
     let mut s = 0.0f32;
@@ -507,8 +556,8 @@ fn along(path: &Path, s0: f32, width: f32, name: &str, font: f32, measure: &mut 
         let (p0, p1) = if forward { (s0 + s, s0 + s + w) } else { (s0 + width - s, s0 + width - s - w) };
         let (q0, q1) = (path.at(p0), path.at(p1));
         let angle = (q1.1 - q0.1).atan2(q1.0 - q0.0);
-        if angle.abs() > 1.75 {
-            return None; // a character would lie on its back
+        if angle.abs() > lean || (read < -0.8 && angle > 0.35) {
+            return None; // a character would lie on its back, or a name read upward would turn downward
         }
         if let Some(prev) = last {
             let d = (angle - prev).abs();
@@ -567,8 +616,8 @@ pub fn layout_with_stats(data: &LabelData, cam: &Camera, vp: &Viewport, area: &R
     if scale >= MUNICIPALITIES_FROM {
         let mut ms: Vec<&PlaceGeom> = data.municipalities.iter().collect();
         ms.sort_by_key(|p| p.rank);
-        // where the boroughs are named, the municipalities come after them
-        places.extend(ms.into_iter().map(|p| (Style::Municipality, p)));
+        // the larger ones only at the widest views; where the boroughs are named, the municipalities come after them
+        places.extend(ms.into_iter().take(municipal_names_at(scale)).map(|p| (Style::Municipality, p)));
     }
     if scale >= BOROUGHS_BELOW {
         places.sort_by_key(|(_, p)| p.rank);
@@ -751,6 +800,72 @@ mod tests {
         }
     }
 
+    /// The rule of item 5: never upside down; along a line nearer vertical than horizontal, from the
+    /// bottom of the screen upward. The angles are the screen's (clockwise, y down).
+    #[test]
+    fn names_read_left_to_right_or_bottom_to_top() {
+        let mut shown = Vec::new();
+        for deg in (0..360).step_by(5) {
+            let line = deg as f32;
+            let a = reading_angle(line.to_radians()).to_degrees();
+            // the name lies along the line (in one of its two senses)
+            let d = (a - line).rem_euclid(180.0);
+            assert!(d < 1e-3 || d > 179.999, "{line} -> {a}");
+            // the slope of the line, as an angle between −90° and 90°
+            let slope = { let u = line.rem_euclid(180.0); if u > 90.0 { u - 180.0 } else { u } };
+            let (reads_right, reads_up) = (a.to_radians().cos() > 1e-4, a.to_radians().sin() < -1e-4);
+            if slope.abs() < 45.0 - 1e-3 {
+                // nearer horizontal: left to right, the letters upright
+                assert!(reads_right && a.abs() <= 45.001, "{line} -> {a}");
+            } else if slope.abs() > 45.0 + 1e-3 {
+                if slope < 0.0 || slope >= 90.0 - PAST_VERTICAL_DEG - 1e-3 {
+                    // nearer vertical, leaning to the right or within 20° of the vertical: from the bottom upward
+                    assert!(reads_up, "{line} -> {a}: a line nearer vertical than horizontal reads upward");
+                    assert!((-90.0 - PAST_VERTICAL_DEG - 1e-3..=-44.999).contains(&a), "{line} -> {a}");
+                } else {
+                    // steep and leaning well to the left: read upward it would be upside down
+                    assert!(reads_right && !reads_up && a < 90.0 - PAST_VERTICAL_DEG, "{line} -> {a}");
+                }
+            }
+            // never upside down: the letters' tops never point down by more than the allowance past the vertical
+            assert!(a > -90.0 - PAST_VERTICAL_DEG - 1e-3 && a < 90.0 - PAST_VERTICAL_DEG + 1e-3, "{line} -> {a}");
+            if deg % 45 == 0 || deg == 70 || deg == 80 || deg == 100 || deg == 110 {
+                shown.push(format!("{deg}° -> {a:.0}°"));
+            }
+        }
+        // straight up and straight down the screen: both read from the bottom upward
+        assert!((reading_angle(std::f32::consts::FRAC_PI_2).to_degrees() + 90.0).abs() < 1e-3);
+        assert!((reading_angle(-std::f32::consts::FRAC_PI_2).to_degrees() + 90.0).abs() < 1e-3);
+        // a north–south road on the turned map: the north is 34° to the right of straight up on the screen
+        let north = (-90.0f32 + crate::map::camera::MAP_TURN_DEG as f32).to_radians();
+        for line in [north, north + std::f32::consts::PI] {
+            let a = reading_angle(line).to_degrees();
+            assert!((a - (-56.0)).abs() < 1e-3, "a north–south road reads at {a}°");
+        }
+        println!("the angle a name is set at, for a line of the screen at (clockwise, 0° = to the right): {}", shown.join(", "));
+        println!("a north–south road on the turned map reads at −56° (from the bottom left upward to the right); a line straight up the screen at −90° (from the bottom upward)");
+    }
+
+    #[test]
+    fn the_larger_municipalities_first() {
+        assert_eq!(municipal_names_at(289.0), 12);
+        assert_eq!(municipal_names_at(92.0), 12);
+        assert_eq!(municipal_names_at(70.0), 12);
+        assert_eq!(municipal_names_at(69.9), 24);
+        assert_eq!(municipal_names_at(45.0), 24);
+        assert_eq!(municipal_names_at(44.0), 45);
+        assert_eq!(municipal_names_at(28.0), 45);
+        // all 82 from under 28 m a pixel: well before the road names (6.5 m a pixel)
+        assert!(municipal_names_at(27.9) >= 82 && 27.9 > ROAD_NAMES_BELOW);
+        // never more names when one zooms out
+        let mut before = usize::MAX;
+        for scale in [1.77, 6.0, 12.0, 27.0, 30.0, 50.0, 80.0, 300.0] {
+            let n = municipal_names_at(scale);
+            assert!(n <= before);
+            before = n;
+        }
+    }
+
     #[test]
     fn upright_angles() {
         for deg in [-179.0f32, -135.0, -91.0, -90.0, -45.0, 0.0, 45.0, 90.0, 91.0, 135.0, 180.0] {
@@ -772,10 +887,18 @@ mod tests {
         }
         for (i, a) in labels.iter().enumerate() {
             for run in &a.runs {
-                assert!(run.angle.abs() <= 1.75, "{what}: « {} » has a run at {:.0} degrees", a.name, run.angle.to_degrees());
+                assert!(run.angle.abs() <= 2.2, "{what}: « {} » has a run at {:.0} degrees", a.name, run.angle.to_degrees());
             }
-            if a.runs.len() == 1 {
-                assert!(a.runs[0].angle.abs() <= std::f32::consts::FRAC_PI_2 + 1e-4);
+            if a.runs.len() == 1 && a.style == Style::Road {
+                // a straight name is set at the angle the rule gives for its own line
+                let angle = a.runs[0].angle;
+                assert!((reading_angle(angle) - angle).abs() < 1e-4, "{what}: « {} » is set at {:.1} degrees", a.name, angle.to_degrees());
+                assert!(angle.to_degrees() < 90.0 - PAST_VERTICAL_DEG + 0.01 && angle.to_degrees() > -90.0 - PAST_VERTICAL_DEG - 0.01);
+            }
+            if a.style == Style::Municipality {
+                // a municipality named is among those its scale allows, counted from the first of the order
+                let rank = geoms.municipalities.iter().find(|m| m.name == a.name).map(|m| m.rank as usize).unwrap();
+                assert!(rank < municipal_names_at(cam.scale), "{what}: « {} » (rank {rank}) is named at {} m a pixel", a.name, cam.scale);
             }
             for d in &a.discs {
                 assert!(area.holds_disc(d), "{what}: « {} » leaves the free area", a.name);

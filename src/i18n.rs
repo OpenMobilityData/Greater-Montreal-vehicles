@@ -193,6 +193,10 @@ pub struct T {
     pub thousand_suffix: &'static str,
     pub million_suffix: &'static str,
     pub version: &'static str,
+    /// The labels of the columns of rates of the per-1,000 chart, keyed on
+    /// the column's name in the public table (the name, the label). The last
+    /// is not ruled yet: it is the column's own name with spaces.
+    pub rate_labels: [(&'static str, &'static str); 7],
     /// The map without WebGL 2: under the note.
     pub fallback_note: &'static str,
 
@@ -264,6 +268,9 @@ pub struct M {
     pub drawn_solid: &'static str,
     pub drawn_dashed: &'static str,
     pub drawn_dotted: &'static str,
+    /// Under the table of the years by status: the year the chart and the
+    /// video's line draw differently (PROPOSED text).
+    pub status_1956: &'static str,
 
     pub dots_h: &'static str,
     pub dots: [&'static str; 5],
@@ -322,7 +329,7 @@ pub struct M {
     pub fig_markers: &'static str,
 
     pub limits_h: &'static str,
-    pub limits: [&'static str; 12],
+    pub limits: [&'static str; 13],
 
     pub sign_h: &'static str,
 }
@@ -400,6 +407,15 @@ pub const EN: T = T {
     thousand_suffix: "K",
     million_suffix: "M",
     version: "version",
+    rate_labels: [
+        ("all_vehicles_per_1000", "All vehicles"),
+        ("automobiles_light_trucks_every_use_per_1000", "Automobiles and light trucks, every use"),
+        ("automobiles_light_trucks_personal_use_per_1000", "Automobiles and light trucks, personal use"),
+        ("automobiles_trucks_buses_per_1000", "Automobiles, trucks and buses (four wheels or more)"),
+        ("context_regie_three_categories_per_1000", "Régie, three categories (context, not joined)"),
+        ("context_regie_total_per_1000", "Régie, total (context, not joined)"),
+        ("per_1000_residents", "per 1000 residents"),
+    ],
     fallback_note: "The municipalities are shown without the dots and the autoroutes.",
     density_unit: "vehicles per km²",
     density_line_1: "vehicles by the address of registration: not traffic, not parked cars",
@@ -450,6 +466,7 @@ pub const EN_M: M = M {
     drawn_solid: "solid line",
     drawn_dashed: "dashed line",
     drawn_dotted: "dotted line",
+    status_1956: "For 1956 the chart follows the public table’s status, an estimate from published counts of a larger area; the video’s line draws that year dashed.",
 
     dots_h: "Where the dots are",
     dots: [
@@ -533,6 +550,7 @@ pub const EN_M: M = M {
         "One census year (2021) and one year of counts (2024) are carried back over 125 years.",
         "On the island the dots are shared among the 16 municipalities by postal area and dwellings, not by municipality, so a municipality’s dots can differ from its count.",
         "The household model predicts registered automobiles, not vehicles in use. The close views show a density of dots, never a count of parked cars.",
+        "Where a postal area has more registered vehicles than its households account for, the excess is placed inside the outlines of that area’s non-residential buildings: in Old Montréal this puts dots on a pier of the Old Port.",
         "The files give no geography of fuel within a municipality: which dot carries a class is random.",
         "2011–2016 are inferred, up to six years before the inference’s reference years (tested to three).",
         "2023–2025: the municipal split is inferred and adjusted to the published regional counts.",

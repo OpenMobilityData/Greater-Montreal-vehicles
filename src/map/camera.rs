@@ -126,6 +126,12 @@ impl Viewport {
         (w, h, left + w / 2.0, top + h / 2.0)
     }
 
+    /// The size of the free box between the panels, less the margin, in CSS pixels.
+    pub fn free_size(&self) -> (f64, f64) {
+        let (w, h, _, _) = self.free_box();
+        (w, h)
+    }
+
     /// The middle of the part of the canvas the panels leave free, in CSS
     /// pixels: the centre the density view turns about.
     pub fn pivot(&self) -> (f64, f64) {

@@ -62,7 +62,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
-use crate::data::density::{level_index, level_value, DensityCells, Surface};
+use crate::data::density::{level_index, level_value, DensityCells, Envelope, Surface};
 use crate::data::grid::TIME_UNITS;
 use crate::data::types::{Highways, Markers, Outlines, Roads, Values};
 use basemap::LevelBuilder;
@@ -202,6 +202,9 @@ struct TurnAnim {
     from: Oblique,
     d_az: f64,
     d_el: f64,
+    /// Back to the first view: the ground point at the centre and the scale
+    /// the view starts from (they go to the first view's with the angles).
+    frame_from: Option<((f64, f64), f64)>,
 }
 
 /// A picture of the canvas as drawn now, for the clipboard or a file.
@@ -370,6 +373,19 @@ struct MapCore {
     /// The times of the last surface made: sum, smooth, upload (ms).
     density_ms: (f64, f64, f64),
     density_frames: Rc<Cell<u64>>,
+    /// The tops of the terraces of every year end (world x, world y, height
+    /// in metres), once the density cells are built: the first view holds them.
+    density_tops: Vec<(f32, f32, f32)>,
+    /// The whole surface of the density view, for the bounds as they are.
+    whole: oblique::Whole,
+    /// The density view's own framing: the ground point at its centre and its
+    /// scale. `None`: its first view, which holds the whole surface and
+    /// follows the window.
+    dcam: Option<((f64, f64), f64)>,
+    /// The camera of the map of dots as it was when `dcam` was last set from
+    /// it, or it from `dcam`: when it has changed since, the density view
+    /// takes its place and scale from it again.
+    dcam_for: Camera,
     /// Where the density view is seen from.
     view: Oblique,
     turn_anim: Option<TurnAnim>,
@@ -585,14 +601,69 @@ impl MapCore {
         }
     }
 
-    /// The closest scale of the density view, in metres a CSS pixel.
-    fn density_closest(&self) -> f64 {
-        oblique::CLOSEST_M_PER_PX.min(Camera::widest_scale(&self.bounds, &self.vp))
+    /// The whole surface again, after the bounds or the tops of the terraces changed.
+    fn rebuild_whole(&mut self) {
+        let b = self.bounds;
+        self.whole = oblique::Whole::new((b.x0, b.y0, b.x1, b.y1), &self.density_tops);
+        self.dirty = true;
     }
 
-    /// The scale of the density view: the camera's, no closer than its closest.
+    /// The room above the centre of the density view, in CSS pixels: to the
+    /// top of the part of the canvas the panels leave free, less a small margin.
+    fn top_room(&self) -> f64 {
+        let (_, py) = self.vp.pivot();
+        (py - self.vp.inset_top - oblique::TOP_ROOM_MARGIN_PX).max(1.0)
+    }
+
+    /// The widest scale of the density view, which is its first view's: the
+    /// whole surface fits the free part of the canvas, the top of the highest
+    /// terrace of any year included (`oblique::Whole::scale`).
+    fn density_widest(&self) -> f64 {
+        let (w, h) = self.vp.free_size();
+        self.whole.scale(w, h, self.top_room())
+    }
+
+    /// The closest scale of the density view, in metres a CSS pixel.
+    fn density_closest(&self) -> f64 {
+        oblique::CLOSEST_M_PER_PX.min(self.density_widest())
+    }
+
+    /// The density view's framing: the ground point at its centre and its
+    /// scale. Its first view when it has no framing of its own, or one as
+    /// wide as the first view.
+    fn density_frame(&self) -> ((f64, f64), f64) {
+        let widest = self.density_widest();
+        match self.dcam {
+            Some((ground, scale)) if scale < widest * 0.999 => (ground, scale.max(self.density_closest())),
+            _ => (self.whole.ground, widest),
+        }
+    }
+
+    /// The scale of the density view.
     fn density_scale(&self) -> f64 {
-        self.cam.scale.max(self.density_closest())
+        self.density_frame().1
+    }
+
+    /// The camera of the map of dots changed since the density view last
+    /// followed it (the Map tab was used, the address was edited, a measuring
+    /// run moved it): the density view takes its place and scale from it; at
+    /// the map's widest view, the density view is at its own first view.
+    fn sync_density(&mut self) {
+        if self.cam != self.dcam_for {
+            self.dcam = if self.cam.is_widest(&self.bounds, &self.vp) {
+                None
+            } else {
+                let pivot = self.vp.pivot();
+                Some((self.cam.screen_to_world(&self.vp, pivot.0, pivot.1), self.cam.scale))
+            };
+            self.dcam_for = self.cam;
+        }
+    }
+
+    /// The lowest angle above the horizon the density view may be seen from
+    /// at its scale (`oblique::Whole::lowest_elevation`).
+    fn min_elevation(&self) -> f64 {
+        self.whole.lowest_elevation(self.density_scale(), self.density_widest(), self.top_room())
     }
 
     /// The scale of the view on screen: the map of dots', or the density view's.
@@ -605,33 +676,46 @@ impl MapCore {
     }
 
     /// The density view's point of view. Its centre (the pivot) is the middle
-    /// of the part of the canvas the panels leave free; the ground point
-    /// there is the one the map of dots shows there, so that the two tabs
-    /// show the same place.
+    /// of the part of the canvas the panels leave free. At its first view the
+    /// whole surface is centred there; otherwise the ground point there is
+    /// the one the map of dots shows there, so that the two tabs show the
+    /// same place.
     fn oblique_draw(&self) -> ObliqueDraw {
-        let pivot = self.vp.pivot();
-        ObliqueDraw { view: self.view, pivot, ground: self.cam.screen_to_world(&self.vp, pivot.0, pivot.1), scale: self.density_scale() }
+        let (ground, scale) = self.density_frame();
+        ObliqueDraw { view: self.view, pivot: self.vp.pivot(), ground, scale }
     }
 
-    /// Set the camera (which the two tabs share) from the density view's
-    /// ground point at the pivot and its scale.
+    /// Set the density view's framing from a ground point at its centre and
+    /// a scale; the camera of the map of dots follows (the same ground point
+    /// at the same place, at the scale nearest the map's own range). At its
+    /// widest scale the density view is its first view, and the map its
+    /// widest view.
     fn set_density_camera(&mut self, ground: (f64, f64), scale: f64) {
         let pivot = self.vp.pivot();
-        let widest = Camera::widest_scale(&self.bounds, &self.vp);
+        let widest = self.density_widest();
         let scale = scale.clamp(self.density_closest(), widest);
-        // the ground point stays inside the frame of the data
-        let (gx, gy) = (ground.0.clamp(self.bounds.x0, self.bounds.x1), ground.1.clamp(self.bounds.y0, self.bounds.y1));
-        self.cam.scale = scale;
-        self.cam.cx = gx - (pivot.0 - self.vp.w / 2.0) * scale;
-        self.cam.cy = gy + (pivot.1 - self.vp.h / 2.0) * scale;
         if scale >= widest * 0.999 {
+            self.dcam = None;
             self.cam = Camera::widest(&self.bounds, &self.vp);
+        } else {
+            // the ground point stays inside the frame of the data
+            let (gx, gy) = (ground.0.clamp(self.bounds.x0, self.bounds.x1), ground.1.clamp(self.bounds.y0, self.bounds.y1));
+            self.dcam = Some(((gx, gy), scale));
+            if scale >= Camera::widest_scale(&self.bounds, &self.vp) * 0.999 {
+                self.cam = Camera::widest(&self.bounds, &self.vp);
+            } else {
+                self.cam.scale = scale;
+                self.cam.cx = gx - (pivot.0 - self.vp.w / 2.0) * scale;
+                self.cam.cy = gy + (pivot.1 - self.vp.h / 2.0) * scale;
+            }
         }
+        self.dcam_for = self.cam;
     }
 
     /// Move the view by a number of CSS pixels (the ground follows the finger).
     fn pan_screen(&mut self, dx: f64, dy: f64) {
         if self.density_tab {
+            self.sync_density();
             let o = self.oblique_draw();
             let d = o.view.to_ground(o.scale, dx, -dy);
             self.set_density_camera((o.ground.0 - d.0, o.ground.1 - d.1), o.scale);
@@ -645,9 +729,10 @@ impl MapCore {
     /// screen point (sx, sy) where it is.
     fn zoom_screen(&mut self, sx: f64, sy: f64, factor: f64) {
         if self.density_tab {
+            self.sync_density();
             let o = self.oblique_draw();
             let under = o.ground_at(sx, sy);
-            let widest = Camera::widest_scale(&self.bounds, &self.vp);
+            let widest = self.density_widest();
             let scale = (o.scale * factor).clamp(self.density_closest(), widest);
             let d = o.view.to_ground(scale, sx - o.pivot.0, o.pivot.1 - sy);
             self.set_density_camera((under.0 - d.0, under.1 - d.1), scale);
@@ -659,7 +744,7 @@ impl MapCore {
 
     /// The density view is its first view: direction, angle and the widest scale.
     fn at_first_view(&self) -> bool {
-        self.view.is_first() && self.cam.is_widest(&self.bounds, &self.vp)
+        self.view.is_first() && self.density_scale() >= self.density_widest() * 0.999
     }
 
     /// A finger or a button is down on the map.
@@ -874,6 +959,8 @@ impl MapCore {
     fn advance_script(&mut self, now: f64) -> bool {
         let widest = Camera::widest(&self.bounds, &self.vp);
         let model_last = self.model_years().1 as f64 + 1.0;
+        // the density view's lowest angle at its widest scale
+        let lowest = self.whole.lowest_elevation_at_widest(self.density_widest(), self.top_room());
         let Some(s) = &mut self.script else {
             return false;
         };
@@ -917,7 +1004,7 @@ impl MapCore {
                 Oblique::new(360.0 * w / TEST_TURN_SHARE, oblique::FIRST_ELEVATION_DEG)
             } else {
                 let x = ((w - TEST_TURN_SHARE) / (1.0 - TEST_TURN_SHARE)).clamp(0.0, 1.0);
-                let (lo, hi) = (oblique::MIN_ELEVATION_DEG, oblique::MAX_ELEVATION_DEG);
+                let (lo, hi) = (lowest, oblique::MAX_ELEVATION_DEG);
                 Oblique::new(0.0, if x < 0.5 { lo + (hi - lo) * (x / 0.5) } else { hi - (hi - lo) * ((x - 0.5) / 0.5) })
             };
             self.dirty = true;
@@ -996,7 +1083,7 @@ impl MapCore {
             json["zoom_and_pan"] = serde_json::json!({ "frames": i3 - i, "frame_ms": three(&s.intervals[i..i3]), "draw_and_read_back_ms": three(&s.draws[d..d3]), "closest_m_per_px": oblique::CLOSEST_M_PER_PX });
             json["turn"] = serde_json::json!({ "frames": s.intervals.len() - i3, "frame_ms": three(&s.intervals[i3..]), "draw_and_read_back_ms": three(&s.draws[d3..]) });
             json["full_turn"] = serde_json::json!({ "seconds": TEST_TURN_SHARE * TEST_MS / 1000.0, "frames": i4 - i3, "frame_ms": three(&s.intervals[i3..i4]), "draw_and_read_back_ms": three(&s.draws[d3..d4]) });
-            json["angle_above_the_horizon"] = serde_json::json!({ "seconds": (1.0 - TEST_TURN_SHARE) * TEST_MS / 1000.0, "from_to_and_back": [oblique::MIN_ELEVATION_DEG, oblique::MAX_ELEVATION_DEG], "frames": s.intervals.len() - i4, "frame_ms": three(&s.intervals[i4..]), "draw_and_read_back_ms": three(&s.draws[d4..]) });
+            json["angle_above_the_horizon"] = serde_json::json!({ "seconds": (1.0 - TEST_TURN_SHARE) * TEST_MS / 1000.0, "from_to_and_back": [self.whole.lowest_elevation_at_widest(self.density_widest(), self.top_room()), oblique::MAX_ELEVATION_DEG], "frames": s.intervals.len() - i4, "frame_ms": three(&s.intervals[i4..]), "draw_and_read_back_ms": three(&s.draws[d4..]) });
             json["surfaces_made"] = serde_json::json!(s.surfaces.len());
             json["surface_ms"] = serde_json::json!({ "sum": three(&column(|t| t.0)), "smooth": three(&column(|t| t.1)), "upload": three(&column(|t| t.2)) });
             json["map_frames_meanwhile"] = serde_json::json!(self.frames.get());
@@ -1176,9 +1263,31 @@ impl MapCore {
                 let p = ((now - start) / TURN_ANIM_MS).clamp(0.0, 1.0);
                 let eased = 1.0 - (1.0 - p) * (1.0 - p);
                 self.view = a.from.turned(a.d_az * eased, a.d_el * eased);
+                let frame_from = a.frame_from;
                 if p >= 1.0 {
                     self.turn_anim = None;
                 }
+                // back to the first view: the place and the scale go there with the angles
+                if let Some((g, from)) = frame_from {
+                    let (g0, widest) = (self.whole.ground, self.density_widest());
+                    if p >= 1.0 {
+                        self.set_density_camera(g0, widest);
+                        self.follow_widest = true;
+                    } else {
+                        self.dcam = Some(((g.0 + (g0.0 - g.0) * eased, g.1 + (g0.1 - g.1) * eased), from * (widest / from).powf(eased)));
+                    }
+                }
+                self.dirty = true;
+                ui.view_changed = true;
+            }
+        }
+        if self.density_tab {
+            // the density view follows the map's camera when that one changed; and its angle above the
+            // horizon is no lower than its scale allows
+            self.sync_density();
+            let raised = self.view.raised_to(self.min_elevation());
+            if raised != self.view {
+                self.view = raised;
                 self.dirty = true;
                 ui.view_changed = true;
             }
@@ -1279,6 +1388,9 @@ impl MapCore {
                 let json = serde_json::json!({
                     "az": o.view.az, "el": o.view.el, "scale": o.scale, "pivot": [o.pivot.0, o.pivot.1], "ground": [o.ground.0, o.ground.1],
                     "height_factor": o.view.height_factor(), "closest": self.density_closest(), "first_view": self.at_first_view(),
+                    "widest": self.density_widest(), "min_el": self.min_elevation(),
+                    "min_el_at_widest": self.whole.lowest_elevation_at_widest(self.density_widest(), self.top_room()),
+                    "tops_of_every_year": self.density_tops.len(), "top_room_px": self.top_room(),
                 });
                 set_global("gmvDensityView", &JsValue::from_str(&json.to_string()));
             }
@@ -1407,6 +1519,10 @@ impl MapHandle {
             density_top: 0.0,
             density_ms: (0.0, 0.0, 0.0),
             density_frames: Rc::new(Cell::new(0)),
+            density_tops: Vec::new(),
+            whole: oblique::Whole::new((bounds.x0, bounds.y0, bounds.x1, bounds.y1), &[]),
+            dcam: None,
+            dcam_for: Camera::widest(&bounds, &vp),
             view: fragment.view.map(|(az, el)| Oblique::new(az, el)).unwrap_or(Oblique::FIRST),
             turn_anim: None,
             drag_pans: false,
@@ -2010,7 +2126,9 @@ impl MapHandle {
                         if core.density_tab && !core.drag_pans {
                             // one finger, or the mouse: turn the view. Sideways: the scene turns with the
                             // finger, as a turntable; up and down: the angle above the horizon
-                            core.view = core.view.turned(-(x - ox) * oblique::TURN_DEG_PER_PX, (y - oy) * oblique::TILT_DEG_PER_PX);
+                            // (the angle above the horizon stops at the lowest its scale allows)
+                            core.sync_density();
+                            core.view = core.view.turned(-(x - ox) * oblique::TURN_DEG_PER_PX, (y - oy) * oblique::TILT_DEG_PER_PX).raised_to(core.min_elevation());
                         } else {
                             core.pan_screen(x - ox, y - oy);
                         }
@@ -2148,7 +2266,10 @@ impl MapHandle {
         {
             let mut guard = self.0.core.borrow_mut();
             let core = &mut *guard;
-            let widest = Camera::widest_scale(&core.bounds, &core.vp);
+            if core.density_tab {
+                core.sync_density();
+            }
+            let widest = if core.density_tab { core.density_widest() } else { Camera::widest_scale(&core.bounds, &core.vp) };
             let closest = if core.density_tab { core.density_closest() } else { CLOSEST_M_PER_PX };
             let from = core.shown_scale();
             let to = (from * factor).clamp(closest, widest);
@@ -2174,7 +2295,7 @@ impl MapHandle {
                 None => core.view,
             };
             core.view = from;
-            core.turn_anim = Some(TurnAnim { start_ms: None, from, d_az, d_el: 0.0 });
+            core.turn_anim = Some(TurnAnim { start_ms: None, from, d_az, d_el: 0.0, frame_from: None });
             core.dirty = true;
         }
         self.request_frame();
@@ -2190,19 +2311,15 @@ impl MapHandle {
             if core.script.is_some() || !core.density_tab {
                 return;
             }
+            core.sync_density();
             let from = core.view;
             // the shorter way round
             let d_az = (oblique::FIRST_AZIMUTH_DEG - from.az + 180.0).rem_euclid(360.0) - 180.0;
-            core.turn_anim = Some(TurnAnim { start_ms: None, from, d_az, d_el: oblique::FIRST_ELEVATION_DEG - from.el });
-            let widest = Camera::widest_scale(&core.bounds, &core.vp);
-            let scale = core.density_scale();
-            if scale < widest * 0.999 {
-                let (px, py) = core.vp.pivot();
-                core.zoom_anim = Some(ZoomAnim { start_ms: None, from: scale, to: widest, sx: px, sy: py });
-            } else {
-                core.cam = Camera::widest(&core.bounds, &core.vp);
-                core.follow_widest = true;
-            }
+            // the place and the scale go to the first view's with the angles
+            let (ground, scale) = core.density_frame();
+            let frame_from = (scale < core.density_widest() * 0.999).then_some((ground, scale));
+            core.zoom_anim = None;
+            core.turn_anim = Some(TurnAnim { start_ms: None, from, d_az, d_el: oblique::FIRST_ELEVATION_DEG - from.el, frame_from });
             core.dirty = true;
         }
         self.request_frame();
@@ -2603,6 +2720,7 @@ impl MapHandle {
                 if !bounds.is_empty() {
                     core.bounds = bounds;
                     core.wide_scale = dots::video_wide_scale(&bounds);
+                    core.rebuild_whole();
                 }
                 core.island_centre = if island.is_empty() { core.bounds.centre() } else { island.centre() };
                 core.have_outlines = true;
@@ -2707,8 +2825,8 @@ impl MapHandle {
         wasm_bindgen_futures::spawn_local(async move {
             use crate::data::grid;
             use crate::data::loader::breathe;
-            let mut times = [0.0f64; 3];
-            let result: Result<DensityCells, String> = async {
+            let mut times = [0.0f64; 4];
+            let result: Result<(DensityCells, Vec<(f32, f32, f32)>), String> = async {
                 breathe().await;
                 let t = now_ms();
                 let raw = if bytes.starts_with(b"GMVG") { bytes.as_ref().clone() } else { grid::gunzip(&bytes)? };
@@ -2722,13 +2840,34 @@ impl MapHandle {
                 let t = now_ms();
                 let cells = DensityCells::build(&the_grid)?;
                 times[2] = now_ms() - t;
-                Ok(cells)
+                drop(the_grid);
+                // the highest value of each cell at any year end: what the first view must hold
+                let t = now_ms();
+                let mut envelope = Envelope::new();
+                let mut surface = Surface::new();
+                let mut from = 0;
+                while from < cells.n_years {
+                    breathe().await;
+                    envelope.add_years(&cells, &mut surface, from, from + 16);
+                    from += 16;
+                }
+                let tops = envelope
+                    .tops()
+                    .into_iter()
+                    .map(|(x, y, level)| {
+                        let (wx, wy) = camera::to_world(x, y);
+                        (wx as f32, wy as f32, (level * density::METRES_PER_VEHICLE_PER_KM2) as f32)
+                    })
+                    .collect();
+                times[3] = now_ms() - t;
+                Ok((cells, tops))
             }
             .await;
             match result {
-                Ok(cells) => {
+                Ok((cells, tops)) => {
                     let json = serde_json::json!({
-                        "density_cells_ms": { "expand": times[0].round(), "decode": times[1].round(), "build": times[2].round() },
+                        "density_cells_ms": { "expand": times[0].round(), "decode": times[1].round(), "build": times[2].round(), "tops_of_every_year": times[3].round() },
+                        "cells_that_reach_a_level_in_some_year": tops.len(),
                         "cells_of_250_m": cells.place.len(),
                         "year_ends": cells.n_years,
                         "table_bytes": cells.counts.len() * 2,
@@ -2737,12 +2876,13 @@ impl MapHandle {
                     .to_string();
                     set_global("gmvDensity", &JsValue::from_str(&json));
                     let note = format!(
-                        "density view: the grid's lives again: expand {:.0} ms, decode {:.0} ms; summed into {} cells of 250 m in {:.0} ms ({:.1} MB)",
+                        "density view: the grid's lives again: expand {:.0} ms, decode {:.0} ms; summed into {} cells of 250 m in {:.0} ms ({:.1} MB); the tops of the terraces of every year end in {:.0} ms",
                         times[0],
                         times[1],
                         crate::i18n::group_digits(cells.place.len() as i64, ","),
                         times[2],
-                        (cells.counts.len() * 2) as f64 / 1e6
+                        (cells.counts.len() * 2) as f64 / 1e6,
+                        times[3]
                     );
                     // the levels reached at the end of the record's last year: the legend's list
                     let mut last = Surface::new();
@@ -2754,6 +2894,8 @@ impl MapHandle {
                         core.density_cells = Some(cells);
                         core.density_loading = false;
                         core.density_t = None;
+                        core.density_tops = tops;
+                        core.rebuild_whole();
                         core.signals
                     };
                     signals.density_levels.set(levels);

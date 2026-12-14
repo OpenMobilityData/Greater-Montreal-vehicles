@@ -338,6 +338,76 @@ impl Surface {
     }
 }
 
+/// The highest value each cell of the padded grid reaches at any year end:
+/// what the first view of the density view must hold (« the top of the
+/// highest terrace of any year »). Between two year ends a cell's value lies
+/// between its values at the two ends, and the graphics card reads between
+/// the centres of the cells: no terrace drawn at any moment stands higher
+/// than the level this gives for the cells around it.
+pub struct Envelope {
+    /// Vehicles per km², by cell of the padded grid.
+    pub max: Vec<f32>,
+    /// The number of year ends added.
+    pub years: usize,
+}
+
+impl Default for Envelope {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Envelope {
+    pub fn new() -> Self {
+        Envelope { max: vec![0.0; PCOLS * PROWS], years: 0 }
+    }
+
+    /// Add the surface of one year end.
+    pub fn add(&mut self, surface: &Surface) {
+        for (m, &v) in self.max.iter_mut().zip(&surface.texels) {
+            if v > *m {
+                *m = v;
+            }
+        }
+        self.years += 1;
+    }
+
+    /// Add the year ends of index `from` to `to` (not included) of the cells.
+    pub fn add_years(&mut self, cells: &DensityCells, surface: &mut Surface, from: usize, to: usize) {
+        for i in from..to.min(cells.n_years) {
+            surface.set_time(cells, (cells.year0 + i as i32) as f64 + 1.0);
+            self.add(surface);
+        }
+    }
+
+    /// The highest level reached anywhere in any year, in vehicles per km².
+    pub fn top_level(&self) -> Option<f64> {
+        level_index(self.max.iter().fold(0.0f32, |m, &v| m.max(v)) as f64).map(level_value)
+    }
+
+    /// The cells that reach a level in some year: the centre of the cell
+    /// (metres of EPSG:32188) and the highest level reached there or in one
+    /// of the eight cells around it (the graphics card reads between the
+    /// centres of the cells), in vehicles per km².
+    pub fn tops(&self) -> Vec<(f64, f64, f64)> {
+        let mut out = Vec::new();
+        for row in 0..PROWS {
+            for col in 0..PCOLS {
+                let mut m = 0.0f32;
+                for r in row.saturating_sub(1)..(row + 2).min(PROWS) {
+                    for c in col.saturating_sub(1)..(col + 2).min(PCOLS) {
+                        m = m.max(self.max[r * PCOLS + c]);
+                    }
+                }
+                if let Some(k) = level_index(m as f64) {
+                    out.push((PADDED_X0 as f64 + (col as f64 + 0.5) * CELL_M as f64, PADDED_Y0 as f64 + (row as f64 + 0.5) * CELL_M as f64, level_value(k)));
+                }
+            }
+        }
+        out
+    }
+}
+
 // ---------------------------------------------------------------- tests
 
 #[cfg(test)]

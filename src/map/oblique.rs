@@ -52,6 +52,115 @@ pub const LIGHT_WORLD: (f64, f64) = (-1.0, 0.0);
 /// direction and the light): from 0.8 of it, facing away, to 1.2, facing the light.
 pub const LIGHT_SWING: f64 = 0.2;
 
+/// Zoomed in by this factor from its widest scale, and closer, the density
+/// view may be seen from the lowest angle (`MIN_ELEVATION_DEG`); between the
+/// widest scale and that one the lowest angle allowed runs, evenly on the
+/// logarithm of the scale, from the lowest angle that still holds the highest
+/// terrace at the widest scale down to `MIN_ELEVATION_DEG`.
+pub const LOW_ANGLES_FREE_AT_ZOOM: f64 = 2.0;
+/// The top of the highest terrace stays this many CSS pixels under the top of
+/// the free part of the canvas at the lowest angle allowed.
+pub const TOP_ROOM_MARGIN_PX: f64 = 4.0;
+/// The step of the search for the lowest angle, in degrees.
+const ELEVATION_STEP_DEG: f64 = 0.25;
+
+/// The whole surface of the density view: the ground of the 82 and the tops
+/// of the terraces of every year, as the first view must hold them.
+///
+/// At the first view (direction 0, the first angle) a ground point of world
+/// coordinates (x, y) with a height z shows at x across the screen and at
+/// y sin(angle) + z up it, in metres. The box of the whole surface in those
+/// two lengths is `2 × half_across` by `2 × half_up`; the ground point shown
+/// at its middle is `ground`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Whole {
+    /// The ground point shown at the centre of the first view (world metres).
+    pub ground: (f64, f64),
+    pub half_across: f64,
+    pub half_up: f64,
+    /// For each height of a terrace (metres, at the first view's angle): the
+    /// distance from `ground` of the farthest cell that reaches it in some year.
+    pub reach: Vec<(f64, f64)>,
+}
+
+impl Whole {
+    /// From the bounds of the ground (world metres: x0, y0, x1, y1) and the
+    /// tops of the terraces of every year (world x, world y, height in metres).
+    pub fn new(bounds: (f64, f64, f64, f64), tops: &[(f32, f32, f32)]) -> Whole {
+        let sin = FIRST_ELEVATION_DEG.to_radians().sin();
+        let (x0, y0, x1, y1) = bounds;
+        // up the screen: from the near edge of the ground to its far edge, or to the highest top
+        let highest = tops.iter().map(|&(_, y, z)| y as f64 * sin + z as f64).fold(f64::NEG_INFINITY, f64::max);
+        let (lo, hi) = (y0 * sin, (y1 * sin).max(highest));
+        let ground = ((x0 + x1) / 2.0, (lo + hi) / 2.0 / sin);
+        let mut reach: Vec<(f64, f64)> = Vec::new();
+        for &(x, y, z) in tops {
+            let d = (x as f64 - ground.0).hypot(y as f64 - ground.1);
+            match reach.iter_mut().find(|(height, _)| *height == z as f64) {
+                Some((_, far)) => *far = far.max(d),
+                None => reach.push((z as f64, d)),
+            }
+        }
+        reach.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        Whole { ground, half_across: (x1 - x0) / 2.0, half_up: (hi - lo) / 2.0, reach }
+    }
+
+    /// How far up the screen from the centre the highest point of a terrace
+    /// can show, in metres, seen from `el` degrees above the horizon, for a
+    /// view centred as the first view, whatever the direction: a cell at the
+    /// distance d shows at most d sin(el) away, and its top stands the
+    /// height × the angle's factor above that.
+    pub fn rise(&self, el: f64) -> f64 {
+        let view = Oblique { az: 0.0, el };
+        self.reach.iter().map(|&(z, d)| d * view.sin_el() + z * view.height_factor()).fold(0.0, f64::max)
+    }
+
+    /// The scale of the first view, which is the density view's widest, in
+    /// metres a CSS pixel: the largest of
+    /// - the scale at which the whole surface fits a free box of `free_w` by
+    ///   `free_h` CSS pixels (the box already leaves its margin);
+    /// - the scale at which, at the first view's angle and turned to any
+    ///   direction, no top of a terrace shows more than `room_px` CSS pixels
+    ///   above the centre (the far ends of the territory, turned to run up
+    ///   the screen, would otherwise leave the top of the canvas);
+    /// - the density view's closest scale.
+    pub fn scale(&self, free_w: f64, free_h: f64, room_px: f64) -> f64 {
+        self.fit_scale(free_w, free_h).max(self.rise(FIRST_ELEVATION_DEG) / room_px.max(1.0)).max(CLOSEST_M_PER_PX)
+    }
+
+    /// The first of the three: the whole surface fits the free box at the first view.
+    pub fn fit_scale(&self, free_w: f64, free_h: f64) -> f64 {
+        (2.0 * self.half_across / free_w.max(1.0)).max(2.0 * self.half_up / free_h.max(1.0))
+    }
+
+    /// The lowest angle above the horizon at the widest scale: going down
+    /// from the first view's angle, the last angle at which the top of every
+    /// terrace still shows no more than `room_px` CSS pixels above the centre,
+    /// whatever the direction; not under `MIN_ELEVATION_DEG`. (The first
+    /// view's angle itself where even that does not fit.)
+    pub fn lowest_elevation_at_widest(&self, widest: f64, room_px: f64) -> f64 {
+        let room = room_px * widest;
+        let mut el = FIRST_ELEVATION_DEG;
+        while el - ELEVATION_STEP_DEG >= MIN_ELEVATION_DEG - 1e-9 && self.rise(el - ELEVATION_STEP_DEG) <= room {
+            el -= ELEVATION_STEP_DEG;
+        }
+        el.max(MIN_ELEVATION_DEG)
+    }
+
+    /// The lowest angle above the horizon allowed at a scale: at the widest
+    /// scale, `lowest_elevation_at_widest`; zoomed in by
+    /// `LOW_ANGLES_FREE_AT_ZOOM` or more, `MIN_ELEVATION_DEG`; between the
+    /// two, a straight line on the logarithm of the scale.
+    pub fn lowest_elevation(&self, scale: f64, widest: f64, room_px: f64) -> f64 {
+        let at_widest = self.lowest_elevation_at_widest(widest, room_px);
+        if !(scale > 0.0) || !(widest > 0.0) {
+            return at_widest;
+        }
+        let w = (1.0 - (widest / scale).ln() / LOW_ANGLES_FREE_AT_ZOOM.ln()).clamp(0.0, 1.0);
+        MIN_ELEVATION_DEG + (at_widest - MIN_ELEVATION_DEG) * w
+    }
+}
+
 /// Where one looks from: `az` degrees around the centre (0 to 360, counter-
 /// clockwise seen from above, from the first view's side), `el` degrees above
 /// the horizon.
@@ -75,6 +184,15 @@ impl Oblique {
 
     pub fn is_first(&self) -> bool {
         (self.az - FIRST_AZIMUTH_DEG).abs() < 1e-6 && (self.el - FIRST_ELEVATION_DEG).abs() < 1e-6
+    }
+
+    /// The same view, no lower than `min_el` degrees above the horizon.
+    pub fn raised_to(&self, min_el: f64) -> Oblique {
+        if self.el < min_el {
+            Oblique { az: self.az, el: min_el.min(MAX_ELEVATION_DEG) }
+        } else {
+            *self
+        }
     }
 
     /// The view after a change of the two angles.
@@ -289,5 +407,166 @@ mod tests {
         let mean: f64 = (0..n).map(|i| { let a = std::f64::consts::PI * (i as f64 + 0.5) / n as f64; let (nx, ny) = (-a.cos(), -a.sin()); nx * LIGHT_WORLD.0 + ny * LIGHT_WORLD.1 }).sum::<f64>() / n as f64;
         assert!(mean.abs() < 1e-9);
         println!("north on the screen at the first view: {lean:.1}° from the vertical (34° on the flat map); the light comes from the left edge of the turned map: compass {compass:.0}° on the true map");
+    }
+
+    /// The whole surface, from the data files: the bounds of the 82 (the coarse outlines) and the tops of
+    /// the terraces of every year end.
+    fn whole_from_the_files() -> (Whole, (f64, f64, f64, f64), Vec<(f32, f32, f32)>, f64) {
+        use crate::data::density::{DensityCells, Envelope, Surface};
+        use crate::data::grid::{decode, gunzip};
+        use crate::data::types::{decode_points, Outlines};
+        use crate::map::density::METRES_PER_VEHICLE_PER_KM2;
+        let file = |name: &str| {
+            let path: std::path::PathBuf = [env!("CARGO_MANIFEST_DIR"), "static", "data", name].iter().collect();
+            std::fs::read(&path).unwrap()
+        };
+        let outlines: Outlines = serde_json::from_slice(&file("outlines.json")).unwrap();
+        let mut b = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for polygon in &outlines.territory {
+            for ring in polygon {
+                for (x, y) in decode_points(ring) {
+                    let (wx, wy) = to_world(x, y);
+                    b = (b.0.min(wx), b.1.min(wy), b.2.max(wx), b.3.max(wy));
+                }
+            }
+        }
+        let grid = decode(&gunzip(&file("grid.bin.gz")).unwrap()).unwrap();
+        let cells = DensityCells::build(&grid).unwrap();
+        let mut envelope = Envelope::new();
+        let mut surface = Surface::new();
+        let t0 = std::time::Instant::now();
+        envelope.add_years(&cells, &mut surface, 0, cells.n_years);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(envelope.years, 127);
+        let top = envelope.top_level().unwrap();
+        // the highest level of any year, beside that of the end of the record's last year
+        surface.set_time(&cells, 2026.0);
+        let last = crate::data::density::level_value(crate::data::density::level_index(surface.max).unwrap());
+        let tops: Vec<(f32, f32, f32)> = envelope
+            .tops()
+            .into_iter()
+            .map(|(x, y, level)| {
+                let (wx, wy) = to_world(x, y);
+                (wx as f32, wy as f32, (level * METRES_PER_VEHICLE_PER_KM2) as f32)
+            })
+            .collect();
+        println!(
+            "the terraces of every year: {} cells of 250 m reach a level at some year end (found in {ms:.0} ms, native); the highest level of any year: {top} per km2 (at the end of 2025: {last}); its height {} m",
+            tops.len(),
+            top * METRES_PER_VEHICLE_PER_KM2
+        );
+        (Whole::new(b, &tops), b, tops, top * METRES_PER_VEHICLE_PER_KM2)
+    }
+
+    /// The canvases the brief names, with the strips the panels cover as measured on the page
+    /// (width, height, left, top, bottom), in CSS pixels.
+    const CANVASES: [(f64, f64, f64, f64, f64); 4] = [(1568.0, 756.0, 366.0, 0.0, 52.0), (1280.0, 720.0, 366.0, 0.0, 52.0), (1024.0, 1366.0, 366.0, 0.0, 52.0), (390.0, 844.0, 0.0, 182.0, 325.0)];
+
+    #[test]
+    fn the_first_view_holds_the_whole_surface() {
+        use crate::map::camera::{Viewport, FIT_MARGIN_PX};
+        let (whole, b, tops, top_height) = whole_from_the_files();
+        let sin = FIRST_ELEVATION_DEG.to_radians().sin();
+        println!(
+            "the whole surface at the first view: {:.1} km across, {:.1} km up the screen (the ground alone: {:.1} km); the ground point at its middle: world ({:.0}, {:.0})",
+            2.0 * whole.half_across / 1e3,
+            2.0 * whole.half_up / 1e3,
+            (b.3 - b.1) * sin / 1e3,
+            whole.ground.0,
+            whole.ground.1
+        );
+        assert_eq!(whole.reach.last().unwrap().0, top_height);
+        for (w, h, left, top, bottom) in CANVASES {
+            let mut vp = Viewport::new(w, h, 1.0);
+            (vp.inset_left, vp.inset_top, vp.inset_bottom) = (left, top, bottom);
+            let (fw, fh) = vp.free_size();
+            let (px, py) = vp.pivot();
+            let room = py - top - TOP_ROOM_MARGIN_PX;
+            let scale = whole.scale(fw, fh, room);
+            let tight = whole.fit_scale(fw, fh);
+            let o = Oblique::FIRST;
+            // every corner of the ground and every top of every year lies inside the free box
+            let mut edges = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+            let mut see = |x: f64, y: f64, z: f64| {
+                let (right, up) = o.to_screen(scale, (x - whole.ground.0, y - whole.ground.1), z);
+                let (sx, sy) = (px + right, py - up);
+                edges = (edges.0.min(sx), edges.1.max(sx), edges.2.min(sy), edges.3.max(sy));
+            };
+            for (x, y) in [(b.0, b.1), (b.2, b.1), (b.2, b.3), (b.0, b.3)] {
+                see(x, y, 0.0);
+            }
+            for &(x, y, z) in &tops {
+                see(x as f64, y as f64, 0.0);
+                see(x as f64, y as f64, z as f64);
+            }
+            let free = (left + FIT_MARGIN_PX, w - FIT_MARGIN_PX, top + FIT_MARGIN_PX, h - bottom - FIT_MARGIN_PX);
+            println!(
+                "canvas {w} x {h} (panels: left {left}, top {top}, bottom {bottom}): first view at {scale:.1} m a pixel (the surface alone would fit at {tight:.1}); the surface from x {:.1} to {:.1} and y {:.1} to {:.1}; the free box less its margin: x {} to {}, y {} to {}",
+                edges.0, edges.1, edges.2, edges.3, free.0, free.1, free.2, free.3
+            );
+            assert!(edges.0 >= free.0 - 1e-6 && edges.1 <= free.1 + 1e-6 && edges.2 >= free.2 - 1e-6 && edges.3 <= free.3 + 1e-6, "the surface leaves the free box");
+            // it is not smaller than it need be: it fills the box in one direction, or the scale is the one
+            // that keeps every top under the top of the canvas when the view is turned
+            assert!(scale >= tight);
+            if scale == tight {
+                assert!((edges.1 - edges.0 - (free.1 - free.0)).abs() < 1e-6 || (edges.3 - edges.2 - (free.3 - free.2)).abs() < 1e-6);
+            } else {
+                assert!((whole.rise(FIRST_ELEVATION_DEG) / scale - room).abs() < 1e-6);
+            }
+            // the top of the highest terrace is inside, with the margin
+            assert!(edges.2 >= top + FIT_MARGIN_PX - 1e-6);
+        }
+    }
+
+    #[test]
+    fn the_lowest_angle_follows_the_zoom() {
+        use crate::map::camera::Viewport;
+        let (whole, _, tops, _) = whole_from_the_files();
+        for (w, h, left, top, bottom) in CANVASES {
+            let mut vp = Viewport::new(w, h, 1.0);
+            (vp.inset_left, vp.inset_top, vp.inset_bottom) = (left, top, bottom);
+            let (fw, fh) = vp.free_size();
+            let (_, py) = vp.pivot();
+            // the room above the centre: to the top of the free part of the canvas, less a small margin
+            let room = py - top - TOP_ROOM_MARGIN_PX;
+            let widest = whole.scale(fw, fh, room);
+            let lowest = whole.lowest_elevation_at_widest(widest, room);
+            assert!((MIN_ELEVATION_DEG..=FIRST_ELEVATION_DEG).contains(&lowest));
+            // at the lowest angle the top of every terrace of every year fits, at eight directions (cell by cell)
+            let mut worst = f64::NEG_INFINITY;
+            for az in [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+                let view = Oblique { az, el: lowest };
+                for &(x, y, z) in &tops {
+                    let (_, up) = view.to_screen(widest, (x as f64 - whole.ground.0, y as f64 - whole.ground.1), z as f64);
+                    worst = worst.max(up);
+                }
+            }
+            assert!(worst <= room + 1e-6, "canvas {w} x {h}: at {lowest}° a top shows {worst:.1} px above the centre, the room is {room:.1}");
+            assert!(whole.rise(lowest) <= room * widest + 1e-6);
+            // and one step lower it would not (unless the lowest angle is the lowest of all)
+            if lowest > MIN_ELEVATION_DEG {
+                assert!(whole.rise(lowest - 0.25) > room * widest, "canvas {w} x {h}: {lowest}° is not the lowest angle that fits");
+            }
+            // at the first view's angle it fits (the first view is allowed)
+            assert!(whole.rise(FIRST_ELEVATION_DEG) <= room * widest + 1e-6, "canvas {w} x {h}: at the first view's angle a top could leave the canvas at some direction");
+            // the rule along the zoom: at the widest scale the angle above; zoomed in twice or more, the lowest of all; never rising on the way in
+            assert_eq!(whole.lowest_elevation(widest, widest, room), lowest);
+            assert_eq!(whole.lowest_elevation(widest / LOW_ANGLES_FREE_AT_ZOOM, widest, room), MIN_ELEVATION_DEG);
+            assert_eq!(whole.lowest_elevation(CLOSEST_M_PER_PX, widest, room), MIN_ELEVATION_DEG);
+            let mut before = lowest;
+            for i in 1..=40 {
+                let scale = widest * (1.0 / LOW_ANGLES_FREE_AT_ZOOM).powf(i as f64 / 40.0);
+                let now = whole.lowest_elevation(scale, widest, room);
+                assert!(now <= before + 1e-12 && now >= MIN_ELEVATION_DEG);
+                before = now;
+            }
+            // a view is raised to the limit, never lowered; the angle of the first view is kept
+            assert_eq!(Oblique::new(135.0, 20.0).raised_to(lowest), Oblique { az: 135.0, el: lowest });
+            assert_eq!(Oblique::FIRST.raised_to(lowest), Oblique::FIRST);
+            println!(
+                "canvas {w} x {h}: widest {widest:.1} m a pixel; room above the centre {room:.0} px; the lowest angle at the widest scale: {lowest}° (the highest top then shows {worst:.1} px above the centre at the worst of eight directions); at {:.1} m a pixel and closer: {MIN_ELEVATION_DEG}°",
+                widest / LOW_ANGLES_FREE_AT_ZOOM
+            );
+        }
     }
 }

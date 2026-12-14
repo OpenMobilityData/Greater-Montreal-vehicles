@@ -269,6 +269,14 @@ pub fn column_label(name: &str) -> String {
     name.replace('_', " ")
 }
 
+/// The label of a column of rates (legend, read-out, exported picture): the
+/// text the interface's table gives for the column's name (`T::rate_labels`);
+/// a column the table does not know keeps its own name, its underscores as
+/// spaces (a test checks that the data file has no such column).
+pub fn rate_label(name: &str, t: &T) -> String {
+    t.rate_labels.iter().find(|(column, _)| *column == name).map(|(_, text)| text.to_string()).unwrap_or_else(|| column_label(name))
+}
+
 /// (c) Vehicles per 1,000 residents: the columns of ONE of the file's
 /// tables, which is for one territory.
 pub fn rates(v: &Values, index: usize, t: &T) -> Option<Chart> {
@@ -280,7 +288,7 @@ pub fn rates(v: &Values, index: usize, t: &T) -> Option<Chart> {
         .map(|(i, name)| {
             // the value with the file's digits
             let points = points_of(s.years.iter().zip(&s.columns[name]).map(|(&year, value)| (year, value.map(|x| (x, LineKind::Solid, format!("{x:?}").replace('.', t.decimal), String::new())))));
-            Series { label: column_label(name), colour: RATE_COLOURS[i.min(RATE_COLOURS.len() - 1)].to_string(), strong: false, points }
+            Series { label: rate_label(name, t), colour: RATE_COLOURS[i.min(RATE_COLOURS.len() - 1)].to_string(), strong: false, points }
         })
         .collect();
     // the read-out adds the table's other columns for the year (the
@@ -951,8 +959,15 @@ mod tests {
             let chart = rates(&v, i, &EN).unwrap();
             let columns: Vec<&String> = table["columns"].as_object().unwrap().keys().filter(|k| k.contains("per_1000")).collect();
             assert_eq!(chart.series.len(), columns.len(), "table {i}");
-            for series in &chart.series {
-                let name = series.label.replace(' ', "_");
+            // the columns of rates in the order the table's source line lists them
+            let listed: Vec<&str> = table["source"].as_str().unwrap().split_once(": columns ").unwrap().1.split(", ").filter(|c| c.contains("per_1000")).collect();
+            assert_eq!(listed.len(), columns.len(), "table {i}");
+            for (series, name) in chart.series.iter().zip(&listed) {
+                let name = name.to_string();
+                // the label is the interface's text for the column; no column of the file is without one
+                assert!(EN.rate_labels.iter().any(|(column, _)| *column == name), "the column « {name} » of values.json has no label in the interface's table");
+                assert_eq!(series.label, rate_label(&name, &EN), "{name}");
+                println!("    {name} -> « {} »", series.label);
                 let column = ints(&table["columns"][&name]);
                 let t_years = table["years"].as_array().unwrap();
                 let expect: Vec<(i64, f64)> = t_years.iter().zip(&column).filter_map(|(y, x)| Some((y.as_i64().unwrap(), (*x)?))).collect();
@@ -1042,5 +1057,22 @@ mod tests {
         assert_eq!(wrap("a bb ccc dddd", 6), vec!["a bb", "ccc", "dddd"]);
         assert_eq!(round_step(2_577_078.0, 5), 1_000_000.0);
         assert_eq!(column_label("all_vehicles_per_1000"), "all vehicles per 1000");
+        // the labels of the columns of rates: the six ruled texts; a column not in the table keeps its own name
+        assert_eq!(rate_label("all_vehicles_per_1000", &EN), "All vehicles");
+        assert_eq!(rate_label("automobiles_light_trucks_every_use_per_1000", &EN), "Automobiles and light trucks, every use");
+        assert_eq!(rate_label("automobiles_light_trucks_personal_use_per_1000", &EN), "Automobiles and light trucks, personal use");
+        assert_eq!(rate_label("automobiles_trucks_buses_per_1000", &EN), "Automobiles, trucks and buses (four wheels or more)");
+        assert_eq!(rate_label("context_regie_three_categories_per_1000", &EN), "Régie, three categories (context, not joined)");
+        assert_eq!(rate_label("context_regie_total_per_1000", &EN), "Régie, total (context, not joined)");
+        assert_eq!(rate_label("per_1000_residents", &EN), "per 1000 residents");
+        assert_eq!(rate_label("a_column_not_in_the_table", &EN), "a column not in the table");
+        // the read-out and the exported picture carry the label, not the column's name
+        let island = rates(&v, 0, &EN).unwrap();
+        let h = island.hover(&l, 2025).unwrap();
+        assert_eq!(h.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), vec!["All vehicles", "Automobiles and light trucks, every use", "Automobiles and light trucks, personal use", "Automobiles, trucks and buses (four wheels or more)"]);
+        let e = Export { title: "c".into(), legend: island.series.iter().map(|s| LegendItem { colour: s.colour.clone(), kind: LineKind::Solid, label: s.label.clone() }).collect(), ..Export::default() };
+        let (doc, _, _) = export_svg(&island, &e, &EN);
+        assert!(doc.contains("Régie, total (context, not joined)") && doc.contains("Automobiles, trucks and buses (four wheels or more)"));
+        assert!(!doc.contains("per_1000") && !doc.contains("per 1000"));
     }
 }

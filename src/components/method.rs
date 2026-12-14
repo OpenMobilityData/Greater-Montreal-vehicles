@@ -135,6 +135,8 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
         }
         h.push_str("</tbody></table>");
     }
+    // the one year the chart and the video's line draw differently
+    paragraphs(&mut h, &[m.status_1956]);
     close_section(&mut h, t, Pages::All);
 
     // ---- where the dots are
@@ -227,10 +229,11 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
     for (source, terms) in &m.sources {
         let _ = write!(h, "<tr><td>{}</td><td>{}</td></tr>", esc(source), esc(terms));
     }
-    // the credits the file of the roads and of the place names carries, once it is loaded
+    // the credits the file of the roads and of the place names carries, once it is loaded (the rows' class
+    // is not « credit »: that one is the line of credits over the map, which is set at the foot of the canvas)
     if let Some((roads, boroughs)) = credit {
-        let _ = write!(h, "<tr class=\"credit\"><td>{}</td><td>{}</td></tr>", esc(m.src_road_names), esc(roads));
-        let _ = write!(h, "<tr class=\"credit\"><td>{}</td><td>{}</td></tr>", esc(m.src_borough_names), esc(boroughs));
+        let _ = write!(h, "<tr class=\"credit-row\"><td>{}</td><td>{}</td></tr>", esc(m.src_road_names), esc(roads));
+        let _ = write!(h, "<tr class=\"credit-row\"><td>{}</td><td>{}</td></tr>", esc(m.src_borough_names), esc(boroughs));
     }
     h.push_str("</tbody></table>");
     if let Some(v) = values {
@@ -343,6 +346,16 @@ mod tests {
         for id in SECTIONS {
             assert!(html.contains(&format!("id=\"m-{id}\"")), "{id}");
         }
+        // the two sentences added in the sixth review copy, as given (the app's apostrophe is the typographic one)
+        assert!(html.contains("For 1956 the chart follows the public table’s status, an estimate from published counts of a larger area; the video’s line draws that year dashed."));
+        assert!(html.contains("Where a postal area has more registered vehicles than its households account for, the excess is placed inside the outlines of that area’s non-residential buildings: in Old Montréal this puts dots on a pier of the Old Port."));
+        // what the first sentence says of 1956, from the file: the status of the 82 together, the chart's style, the video's strip line
+        let i = v.by_year.years.iter().position(|y| *y == 1956).unwrap();
+        assert_eq!(v.by_year.all82.status[i], "estimate from published counts of a larger area");
+        assert_eq!(status_kind(&v.by_year.all82.status[i]), Some(LineKind::Dashed));
+        assert_eq!(v.by_year.status_wording.strip_line[i], "short dashes");
+        assert_eq!((v.by_year.status_wording.strip_line[i - 1].as_str(), v.by_year.status_wording.strip_line[i + 1].as_str()), ("long dashes", "long dashes"));
+        println!("1956, the 82 together: status « {} » (the chart: a dashed line); the video's strip line: « {} » (1955 and 1957: « long dashes »)", v.by_year.all82.status[i], v.by_year.status_wording.strip_line[i]);
         // the sentence ruled word for word, the fixed line, the note of the markers, the stamp
         assert!(html.contains("With the positions drawn in a test, 313 of the 2,577,078 dots of the end of 2025 fell on water or outside the 82; 185 of them at one place in Oka, where the model puts 231 vehicles on a strip of land about 4 m wide"));
         assert!(html.contains(&esc(&v.model_after_2025.fixed_line)) && html.contains(&mk.note.en) && html.contains(BUILD_STAMP));
