@@ -43,11 +43,14 @@
 //! canvas of their own, over the map, a moment after the camera has come to
 //! rest, and hidden while it moves.
 //!
-//! The satellite image under the map of dots (`underlay.rs`): off by default;
+//! The satellite image under the map of dots (`underlay.rs`): on by default;
 //! `set_satellite` switches it, `ensure_underlay` fetches its description and
-//! its 40 m image the first time, and `request_tiles` fetches the 20 m and 10 m tiles
+//! its 40 m image the first time, never before the first frame with dots has
+//! been drawn, and `request_tiles` fetches the 20 m and 10 m tiles
 //! of the view when the camera has come to rest (with the names). With it
-//! off, a frame makes the calls it made before the underlay existed.
+//! off, a frame makes the calls it made before the underlay existed. The
+//! names are a switch of their own (`set_names`), on by default: off, no name
+//! is laid out and the roads' lines stay.
 
 pub mod basemap;
 pub mod camera;
@@ -159,6 +162,10 @@ pub struct MapSignals {
     pub satellite: RwSignal<bool>,
     /// Its credit line, as its file gives it, once the file is loaded.
     pub sat_credit: RwSignal<Option<String>>,
+    /// The names on the map of dots are switched on.
+    pub names: RwSignal<bool>,
+    /// The day of the satellite image, as its file gives it, once the file is loaded.
+    pub sat_date: RwSignal<Option<String>>,
 }
 
 /// The times of the steps that bring the model after 2025 to the graphics
@@ -296,6 +303,9 @@ struct Ui {
     labels_stale: bool,
     /// A measuring run with the satellite image on: tiles of the view are missing.
     fetch_tiles: bool,
+    /// The satellite image is switched on, the first frame with dots has
+    /// been drawn, and nothing of the image has been asked for yet.
+    fetch_underlay: bool,
     markers: Option<u64>,
     /// The density view's angles, and whether it is its first view.
     angles: Option<(f64, f64)>,
@@ -439,6 +449,8 @@ struct MapCore {
     sat_veil: f64,
     /// Its description and its 40 m image were asked for.
     underlay_requested: bool,
+    /// The names on the map of dots are switched on.
+    names: bool,
     /// The tiles on their way (until they are on the graphics card).
     tiles_in_flight: Vec<underlay::Key>,
     /// The tiles that have arrived, decoded, and wait for their frame.
@@ -1547,6 +1559,8 @@ impl MapCore {
         ui.labels_stale = self.labels.is_some() && !self.density_tab && self.script.is_none() && self.labels_cam != Some((self.cam, self.vp));
         // during a measuring run the camera never rests: the tiles of the view are asked for as they are missed
         ui.fetch_tiles = self.sat && self.script.is_some() && self.stats.underlay.missing > 0;
+        // the satellite image is on by default: nothing of it is asked for before the first frame with dots
+        ui.fetch_underlay = self.sat && self.ready_flagged && !self.underlay_requested && !self.density_tab && self.active && self.renderer.is_some();
         ui
     }
 }
@@ -1663,7 +1677,8 @@ impl MapHandle {
             labels_hidden: true,
             label_layouts: 0,
             label_widths: std::collections::HashMap::new(),
-            sat: fragment.sat,
+            sat: fragment.sat.unwrap_or(true),
+            names: fragment.names.unwrap_or(true),
             sat_water: gl::Water::default(),
             sat_veil: underlay::VEIL,
             underlay_requested: false,
@@ -1848,6 +1863,9 @@ impl MapHandle {
         if ui.fetch_tiles {
             self.request_tiles();
         }
+        if ui.fetch_underlay {
+            self.ensure_underlay();
+        }
         if address {
             self.schedule_address();
         }
@@ -1906,7 +1924,8 @@ impl MapHandle {
                 tab: core.signals.tab.get_untracked(),
                 // the density view's two angles, when they are not the first view's
                 view: (!core.view.is_first()).then_some((core.view.az, core.view.el)),
-                sat: core.sat,
+                sat: Some(core.sat),
+                names: Some(core.names),
             }
         };
         if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
@@ -1919,8 +1938,12 @@ impl MapHandle {
         if self.0.core.borrow().model_wanted != fragment.model {
             self.set_model(fragment.model);
         }
-        if self.0.core.borrow().sat != fragment.sat {
-            self.set_satellite(fragment.sat);
+        // an address that says nothing of a switch leaves it as it is
+        if let Some(sat) = fragment.sat {
+            self.set_satellite(sat);
+        }
+        if let Some(names) = fragment.names {
+            self.set_names(names);
         }
         {
             let mut core = self.0.core.borrow_mut();
@@ -3064,8 +3087,28 @@ impl MapHandle {
 
     // ------------------------------------------------------------ the satellite image under the map
 
+    /// Switch the names on the map of dots (streets, municipalities,
+    /// boroughs) on or off. The roads' lines stay.
+    pub fn set_names(&self, on: bool) {
+        let signals = {
+            let mut core = self.0.core.borrow_mut();
+            if core.names == on {
+                return;
+            }
+            core.names = on;
+            core.labels_cam = None;
+            core.signals
+        };
+        if signals.names.get_untracked() != on {
+            signals.names.set(on);
+        }
+        self.layout_labels();
+        self.schedule_address();
+    }
+
     /// Switch the satellite image under the map of dots on or off. Its files
-    /// are fetched the first time it is switched on, not before.
+    /// are fetched the first time it is switched on and the first frame with
+    /// dots has been drawn, not before.
     pub fn set_satellite(&self, on: bool) {
         let signals = {
             let mut core = self.0.core.borrow_mut();
@@ -3106,19 +3149,20 @@ impl MapHandle {
     }
 
     /// Fetch the satellite image's description and its 40 m image and hand
-    /// them to the graphics card: once, and only if the image is switched on
-    /// and the map of dots is the tab shown.
+    /// them to the graphics card: once, and only if the image is switched on,
+    /// the map of dots is the tab shown and its first frame with dots has
+    /// been drawn (the image is on by default: it never delays that frame).
     pub fn ensure_underlay(&self) {
         {
             let mut core = self.0.core.borrow_mut();
-            if !core.sat || core.density_tab || !core.active || core.underlay_requested || core.renderer.is_none() {
+            if !core.sat || core.density_tab || !core.active || core.underlay_requested || core.renderer.is_none() || !core.ready_flagged {
                 return;
             }
             core.underlay_requested = true;
         }
         let handle = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let result: Result<(String, [f64; 3]), String> = async {
+            let result: Result<((String, String), [f64; 3]), String> = async {
                 let t0 = now_ms();
                 // the build's stamp is added to the address so that a browser never pairs this program with an
                 // earlier copy of the description it kept (the description gained a level on December 14, 2026)
@@ -3127,7 +3171,7 @@ impl MapHandle {
                 let t1 = now_ms();
                 let image = load_image(&meta.wide_path()).await?;
                 let t2 = now_ms();
-                let credit = meta.credit.clone();
+                let credit = (meta.credit.clone(), meta.date.clone());
                 let mut guard = handle.0.core.borrow_mut();
                 let core = &mut *guard;
                 let r = core.renderer.as_mut().ok_or("no WebGL 2 context")?;
@@ -3139,8 +3183,9 @@ impl MapHandle {
             }
             .await;
             match result {
-                Ok((credit, ms)) => {
+                Ok(((credit, date), ms)) => {
                     let signals = handle.0.core.borrow().signals;
+                    signals.sat_date.set(Some(date));
                     signals.sat_credit.set(Some(credit));
                     handle.note(format!("satellite image: its description in {:.0} ms, the 40 m image fetched and decoded in {:.0} ms, to the graphics card in {:.0} ms", ms[0], ms[1], ms[2]));
                     handle.0.core.borrow_mut().start_script_if_ready();
@@ -3347,7 +3392,7 @@ impl MapHandle {
             let t0 = now_ms();
             let mut placed: Vec<labels::Label> = Vec::new();
             let show = core.active && !core.density_tab && core.script.is_none() && core.renderer.is_some();
-            if let (true, Some(data)) = (show, &core.roads) {
+            if let (true, Some(data)) = (show && core.names, &core.roads) {
                 // the free part of the canvas, and the panels that lie over it
                 let area = labels::Rect { x0: vp.inset_left as f32 + 2.0, y0: vp.inset_top as f32 + 2.0, x1: vp.w as f32 - 2.0, y1: (vp.h - vp.inset_bottom) as f32 - 2.0 };
                 let mut obstacles: Vec<labels::Rect> = Vec::new();
@@ -3433,7 +3478,7 @@ impl MapHandle {
                 })
                 .collect();
             core.label_layouts += 1;
-            set_global("gmvLabels", &JsValue::from_str(&serde_json::json!({ "scale": cam.scale, "layouts": core.label_layouts, "layout_ms": (ms * 100.0).round() / 100.0, "labels": list }).to_string()));
+            set_global("gmvLabels", &JsValue::from_str(&serde_json::json!({ "names": core.names, "scale": cam.scale, "layouts": core.label_layouts, "layout_ms": (ms * 100.0).round() / 100.0, "labels": list }).to_string()));
             let roads_on = show && core.roads.is_some() && cam.scale < labels::ROADS_BELOW;
             let boroughs_on = placed.iter().any(|l| l.style == labels::Style::Borough);
             (core.signals, u8::from(roads_on) | (u8::from(boroughs_on) << 1))

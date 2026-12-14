@@ -3,7 +3,8 @@
 //! levels, in vehicles per km², and the two lines that are always shown with
 //! it. The line of credits of the roads and of the names, over the map. With
 //! the satellite image switched on, the legend of the dots gains the image's
-//! credit line, as the image's own file gives it.
+//! credit line, as the image's own file gives it, and the image's day, read
+//! from the same file.
 //!
 //! The names of the fuel classes, their colours and the line on the fuel of
 //! each period come from `values.json`. They are shown from the first year
@@ -97,6 +98,8 @@ pub fn Legend() -> impl IntoView {
     let bar_label = move || bar_words(state.scale_bar.get().metres, t());
     // the satellite image's credit, while it is switched on and its file is loaded
     let sat_credit = move || if state.satellite.get() { state.sat_credit.get() } else { None };
+    // and the image's day, read from its file, in the page's language
+    let sat_day = move || state.sat_date.get().and_then(|iso| state.lang.get().image_day_line(&iso));
     // the line changes the legend's height: the map measures its panels again (not at the first run:
     // nothing has changed then)
     Effect::new(move |before: Option<bool>| {
@@ -124,7 +127,13 @@ pub fn Legend() -> impl IntoView {
                 <span class="legend-note">{move || t().position_is_illustration}</span>
             </div>
             <Show when=move || sat_credit().is_some()>
-                <p id="gmv-sat-credit" class="legend-credit">{move || sat_credit().unwrap_or_default()}</p>
+                <p class="legend-credit">
+                    <span id="gmv-sat-credit">{move || sat_credit().unwrap_or_default()}</span>
+                    <Show when=move || sat_day().is_some()>
+                        " · "
+                        <span id="gmv-sat-date">{move || sat_day().unwrap_or_default()}</span>
+                    </Show>
+                </p>
             </Show>
             <p class="signature">{SIGNATURE}</p>
         </aside>

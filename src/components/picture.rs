@@ -12,10 +12,12 @@
 //! and of the names when they are drawn; the signature with the version
 //! stamp. Not in it: the tap panel, the controls, the tabs.
 //!
-//! On the Map tab the group also holds the switch « Satellite image » (off by
-//! default; its state is kept in the address as `sat=1`). A picture taken
-//! with the image under the dots carries the image's credit in the strip
-//! under the view, with the legend's lines.
+//! On the Map tab the group also holds the two switches « Satellite image »
+//! and « Names » (both on by default; their states are kept in the address
+//! as `sat=1`, `names=1`, `0` for off, and a reader's click is remembered in
+//! the browser's local storage). A picture taken with the image under the
+//! dots carries the image's credit and its day in the strip under the view,
+//! with the legend's lines.
 //!
 //! The clipboard exists only on a secure page (https, or localhost): where
 //! it is missing the copy button is shown as unavailable (greyed, with
@@ -83,7 +85,12 @@ fn caption(state: AppState, snap: &Snapshot) -> Caption {
         // the satellite image's credit, when the image is in the picture: in the strip under the view,
         // with the legend's lines (on the page it is a line of the legend)
         if let (true, Some(credit)) = (snap.satellite, state.sat_credit.get_untracked()) {
-            c.notes.push(credit);
+            // with the image's day, as in the legend
+            let day = state.sat_date.get_untracked().and_then(|iso| state.lang.get_untracked().image_day_line(&iso));
+            c.notes.push(match day {
+                Some(day) => format!("{credit} · {day}"),
+                None => credit,
+            });
         }
     }
     c
@@ -194,12 +201,31 @@ pub fn ViewTools() -> impl IntoView {
                         on:click=move |_| {
                             let on = state.satellite.get_untracked();
                             state.map.with_value(|map| map.set_satellite(!on));
+                            // the reader's choice, kept for the next visit
+                            crate::state::store_choice(crate::state::SAT_KEY, !on);
                         }
                     >
                         <span class="switch-track" aria-hidden="true">
                             <span class="switch-knob"></span>
                         </span>
                         <span>{move || t().satellite_switch}</span>
+                    </button>
+                    <button
+                        id="gmv-names"
+                        class="tool sat-switch"
+                        type="button"
+                        role="switch"
+                        aria-checked=move || if state.names.get() { "true" } else { "false" }
+                        on:click=move |_| {
+                            let on = state.names.get_untracked();
+                            state.map.with_value(|map| map.set_names(!on));
+                            crate::state::store_choice(crate::state::NAMES_KEY, !on);
+                        }
+                    >
+                        <span class="switch-track" aria-hidden="true">
+                            <span class="switch-knob"></span>
+                        </span>
+                        <span>{move || t().names_switch}</span>
                     </button>
                 </Show>
                 <button

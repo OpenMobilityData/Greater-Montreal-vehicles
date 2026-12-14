@@ -3,8 +3,10 @@
 //! (`#y=1958&x=297822,5041878&z=1.77&lang=en&sel=66023`; with the model after
 //! 2025 switched on, `#y=2047&m=1`; on another tab than the map,
 //! `&tab=density`, `&tab=charts` or `&tab=method`; the density view turned
-//! away from its first view, `&az=135&el=30`; the satellite image switched on
-//! under the map, `&sat=1`).
+//! away from its first view, `&az=135&el=30`; the two switches of the map of
+//! dots, the satellite image under it and the names on it, `&sat=1&names=1`,
+//! `0` for off: both are on unless the address or, failing it, the choice
+//! kept in the browser says otherwise).
 
 use std::sync::Arc;
 
@@ -195,8 +197,63 @@ pub struct Fragment {
     /// direction around the centre and the angle above the horizon (none:
     /// the first view).
     pub view: Option<(f64, f64)>,
-    /// `sat=1`: the satellite image is switched on under the map of dots.
+    /// `sat=1` or `sat=0`: the satellite image under the map of dots is
+    /// switched on or off (none: the address does not say).
+    pub sat: Option<bool>,
+    /// `names=1` or `names=0`: the names on the map of dots (streets,
+    /// municipalities, boroughs) are switched on or off (none: the address
+    /// does not say).
+    pub names: Option<bool>,
+}
+
+/// The two switches of the map of dots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switches {
+    /// The satellite image under the map.
     pub sat: bool,
+    /// The names on the map.
+    pub names: bool,
+}
+
+/// The names the reader's choices are kept under in the browser's local storage.
+pub const SAT_KEY: &str = "gmv-sat";
+pub const NAMES_KEY: &str = "gmv-names";
+
+impl Switches {
+    /// Both on by default; the choice kept in the browser replaces the
+    /// default; the address wins over both.
+    pub fn resolve(fragment: &Fragment, stored_sat: Option<bool>, stored_names: Option<bool>) -> Self {
+        Switches { sat: fragment.sat.or(stored_sat).unwrap_or(true), names: fragment.names.or(stored_names).unwrap_or(true) }
+    }
+
+    pub fn from_browser(fragment: &Fragment) -> Self {
+        Self::resolve(fragment, stored_choice(SAT_KEY), stored_choice(NAMES_KEY))
+    }
+}
+
+/// `1` or `0` as a switch's state; anything else says nothing.
+pub fn on_off(value: &str) -> Option<bool> {
+    match value {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+}
+
+/// A switch's state as the reader left it at an earlier visit, if the browser kept it.
+pub fn stored_choice(key: &str) -> Option<bool> {
+    storage().and_then(|s| s.get_item(key).ok().flatten()).and_then(|v| on_off(&v))
+}
+
+/// Keep a switch's state for the next visit (a browser that refuses is left alone).
+pub fn store_choice(key: &str, on: bool) {
+    if let Some(s) = storage() {
+        let _ = s.set_item(key, if on { "1" } else { "0" });
+    }
 }
 
 impl Fragment {
@@ -212,7 +269,8 @@ impl Fragment {
                 "z" => f.scale = value.parse::<f64>().ok().filter(|z| z.is_finite() && *z > 0.0),
                 "lang" => f.lang = Lang::from_code(value),
                 "m" => f.model = value == "1",
-                "sat" => f.sat = value == "1",
+                "sat" => f.sat = on_off(value),
+                "names" => f.names = on_off(value),
                 "sel" if is_identifier(value) => f.selection = Some(Selection::Municipality(value.to_string())),
                 "hw" if is_identifier(value) => f.selection = Some(Selection::Highway(value.to_string())),
                 "tab" => f.tab = Tab::from_code(value).unwrap_or_default(),
@@ -266,8 +324,11 @@ impl Fragment {
         if let Some((az, el)) = self.view {
             parts.push(format!("az={}&el={}", trim_number(az), trim_number(el)));
         }
-        if self.sat {
-            parts.push("sat=1".to_string());
+        if let Some(on) = self.sat {
+            parts.push(format!("sat={}", u8::from(on)));
+        }
+        if let Some(on) = self.names {
+            parts.push(format!("names={}", u8::from(on)));
         }
         format!("#{}", parts.join("&"))
     }
@@ -331,6 +392,10 @@ pub struct AppState {
     pub first_view: RwSignal<bool>,
     /// The satellite image under the map of dots is switched on.
     pub satellite: RwSignal<bool>,
+    /// The names on the map of dots are switched on.
+    pub names: RwSignal<bool>,
+    /// The day of the satellite image, as its file gives it (`YYYY-MM-DD`), once the file is loaded.
+    pub sat_date: RwSignal<Option<String>>,
     /// Its credit line, as its file gives it, once the file is loaded.
     pub sat_credit: RwSignal<Option<String>>,
     /// The section of the method view to bring into view (its identifier),
@@ -418,11 +483,43 @@ mod tests {
         assert_eq!(Fragment::parse("#tab=density&az=-15").view, Some((345.0, 50.0)));
         assert_eq!(Fragment::parse("#tab=density&el=95&az=722.26").format(), "#tab=density&az=2.3&el=80");
         assert_eq!(Fragment::parse("#tab=density&az=abc&el=inf").view, None);
-        // the satellite image under the map: off unless the address says so
-        assert!(!Fragment::parse("#y=1958").sat && !Fragment::parse("#sat=0").sat && !Fragment::parse("#sat=yes").sat);
+        // the two switches: the address says on, off, or nothing
+        assert_eq!((Fragment::parse("#y=1958").sat, Fragment::parse("#sat=0").sat, Fragment::parse("#sat=yes").sat), (None, Some(false), None));
+        assert_eq!((Fragment::parse("#y=1958").names, Fragment::parse("#names=0").names, Fragment::parse("#names=1").names, Fragment::parse("#names=").names), (None, Some(false), Some(true), None));
         let f = Fragment::parse("#y=2025&x=297822,5041878&z=20.00&lang=en&sat=1");
-        assert!(f.sat);
+        assert_eq!((f.sat, f.names), (Some(true), None));
         assert_eq!(f.format(), "#y=2025&x=297822,5041878&z=20.00&lang=en&sat=1");
         assert_eq!(Fragment::parse("#sat=1&tab=density&az=135&el=30").format(), "#tab=density&az=135&el=30&sat=1");
+        assert_eq!(Fragment::parse("#names=0&y=1990&sat=0").format(), "#y=1990&sat=0&names=0");
+        assert_eq!(Fragment::parse("#names=1&sat=1").format(), "#sat=1&names=1");
+    }
+
+    #[test]
+    fn the_two_switches_from_the_address_and_from_the_stored_choice() {
+        let sw = |sat, names| Switches { sat, names };
+        // nothing said anywhere: both on
+        assert_eq!(Switches::resolve(&Fragment::parse("#y=1958"), None, None), sw(true, true));
+        // an old link with sat=1 still shows the image (and the names)
+        assert_eq!(Switches::resolve(&Fragment::parse("#y=2025&sat=1"), None, None), sw(true, true));
+        for sat in [false, true] {
+            for names in [false, true] {
+                let address = format!("#y=2025&sat={}&names={}", u8::from(sat), u8::from(names));
+                // the four combinations from the address
+                assert_eq!(Switches::resolve(&Fragment::parse(&address), None, None), sw(sat, names));
+                // the four combinations from the stored choice, the address saying nothing
+                assert_eq!(Switches::resolve(&Fragment::parse("#y=2025"), Some(sat), Some(names)), sw(sat, names));
+                // the address wins over the stored choice, whatever that is
+                for stored_sat in [None, Some(false), Some(true)] {
+                    for stored_names in [None, Some(false), Some(true)] {
+                        assert_eq!(Switches::resolve(&Fragment::parse(&address), stored_sat, stored_names), sw(sat, names));
+                    }
+                }
+                // each switch on its own: the address for one, the stored choice for the other
+                assert_eq!(Switches::resolve(&Fragment::parse(&format!("#sat={}", u8::from(sat))), Some(!sat), Some(names)), sw(sat, names));
+                assert_eq!(Switches::resolve(&Fragment::parse(&format!("#names={}", u8::from(names))), Some(sat), Some(!names)), sw(sat, names));
+            }
+        }
+        // a stored value that is neither 1 nor 0 says nothing
+        assert_eq!((on_off("1"), on_off("0"), on_off("true"), on_off("")), (Some(true), Some(false), None, None));
     }
 }

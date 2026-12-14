@@ -253,9 +253,13 @@ pub struct T {
     /// The name of the line of credits on the map, for screen readers.
     pub credits_label: &'static str,
 
-    // The satellite image under the map of dots (off by default)
+    // The satellite image under the map of dots, and the names on it (two switches, on by default)
     /// The switch, beside the picture buttons.
     pub satellite_switch: &'static str,
+    /// The switch of the names on the map (PROPOSED).
+    pub names_switch: &'static str,
+    /// The words before the day of the satellite image, in the legend (PROPOSED): « image of June 3, 2026 ».
+    pub image_of: &'static str,
 
     /// The method view (PROPOSED texts).
     pub m: M,
@@ -463,6 +467,8 @@ pub const EN: T = T {
     first_view: "First view",
     credits_label: "Credits of the roads and of the names",
     satellite_switch: "Satellite image",
+    names_switch: "Names",
+    image_of: "image of",
     m: EN_M,
 };
 
@@ -703,6 +709,8 @@ const FR_PLAIN: T = T {
     first_view: "Vue initiale",
     credits_label: "Mentions de source des routes et des noms",
     satellite_switch: "Image satellite",
+    names_switch: "Noms",
+    image_of: "image du",
     m: FR_PLAIN_M,
 };
 
@@ -939,6 +947,8 @@ impl T {
             first_view: f(self.first_view),
             credits_label: f(self.credits_label),
             satellite_switch: f(self.satellite_switch),
+            names_switch: f(self.names_switch),
+            image_of: f(self.image_of),
             m: self.m.each(f),
         }
     }
@@ -1031,6 +1041,40 @@ impl M {
             limits: self.limits.map(f),
             sign_h: f(self.sign_h),
         }
+    }
+}
+
+const MONTHS_EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTHS_FR: [&str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+
+impl Lang {
+    /// A day a data file writes `YYYY-MM-DD`, in words: « June 3, 2026 »,
+    /// « 3 juin 2026 » (« 1er » for the first of a month). Nothing if the
+    /// text is not such a day.
+    pub fn day_in_words(self, iso: &str) -> Option<String> {
+        let mut parts = iso.split('-');
+        let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
+        if parts.next().is_some() || y.len() != 4 || m.len() != 2 || d.len() != 2 {
+            return None;
+        }
+        let (y, m, d): (u32, usize, u32) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+        if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+            return None;
+        }
+        Some(match self {
+            Lang::En => format!("{} {d}, {y}", MONTHS_EN[m - 1]),
+            Lang::Fr => format!("{d}{} {} {y}", if d == 1 { "er" } else { "" }, MONTHS_FR[m - 1]),
+        })
+    }
+
+    /// The legend's line of the satellite image's day: « image of June 3,
+    /// 2026 », « image du 3 juin 2026 » (the French through the typesetting).
+    pub fn image_day_line(self, iso: &str) -> Option<String> {
+        let line = format!("{} {}", self.t().image_of, self.day_in_words(iso)?);
+        Some(match self {
+            Lang::En => line,
+            Lang::Fr => typeset_fr(&line).into_owned(),
+        })
     }
 }
 
@@ -1133,6 +1177,17 @@ pub fn group_digits(n: i64, separator: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_day_of_the_satellite_image_in_words() {
+        assert_eq!(Lang::En.image_day_line("2026-06-03").as_deref(), Some("image of June 3, 2026"));
+        assert_eq!(Lang::Fr.image_day_line("2026-06-03").as_deref(), Some("image du 3 juin 2026"));
+        assert_eq!(Lang::Fr.day_in_words("2026-08-01").as_deref(), Some("1er août 2026"));
+        assert_eq!(Lang::En.day_in_words("2026-12-31").as_deref(), Some("December 31, 2026"));
+        for bad in ["", "2026", "2026-06", "2026-13-01", "2026-00-10", "2026-06-00", "2026-06-32", "2026-6-3", "June 3, 2026", "2026-06-03-01"] {
+            assert!(Lang::En.day_in_words(bad).is_none() && Lang::Fr.image_day_line(bad).is_none(), "{bad}");
+        }
+    }
+
     use super::*;
 
     #[test]

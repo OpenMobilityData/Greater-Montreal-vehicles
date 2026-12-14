@@ -25,7 +25,9 @@
 //! own, road and place names (`map/roads.rs`, `map/labels.rs`).
 //!
 //! A satellite image can be switched on under the map of dots
-//! (`map/underlay.rs`): off by default, and nothing of it is fetched before.
+//! (`map/underlay.rs`): on by default, and nothing of it is fetched before
+//! the first frame with dots has been drawn. The names on the map are a
+//! second switch, on by default too.
 //!
 //! Kept for a later phase: the French interface (`i18n.rs`, the table `FR`).
 
@@ -155,8 +157,7 @@ fn load_map(state: AppState) {
         }
     });
 
-    // the satellite image, if the address switched it on (nothing of it is fetched otherwise)
-    map.ensure_underlay();
+    // the satellite image is asked for by the map itself, once its first frame with dots is drawn
 
     state.dots.set(DotsStatus::Loading);
     spawn_local(async move {
@@ -289,6 +290,10 @@ pub fn App() -> impl IntoView {
     // the model after 2025 asked for by the address (or by its measuring
     // run): it waits at the end of 2025 until its file is loaded
     let model_wanted = fragment.model || params.test == Some(state::Test::Model);
+    // the two switches of the map of dots: the address, else the choice kept in the browser, else on
+    let switches = state::Switches::from_browser(&fragment);
+    fragment.sat = Some(switches.sat);
+    fragment.names = Some(switches.names);
     let signals = MapSignals {
         year: RwSignal::new(if model_wanted { state::LAST_YEAR } else { fragment.year.unwrap_or(state::LAST_YEAR) }),
         playing: RwSignal::new(false),
@@ -305,8 +310,10 @@ pub fn App() -> impl IntoView {
         density_levels: RwSignal::new(0),
         angles: RwSignal::new(fragment.view.unwrap_or((map::oblique::FIRST_AZIMUTH_DEG, map::oblique::FIRST_ELEVATION_DEG))),
         first_view: RwSignal::new(true),
-        satellite: RwSignal::new(fragment.sat),
+        satellite: RwSignal::new(switches.sat),
         sat_credit: RwSignal::new(None),
+        names: RwSignal::new(switches.names),
+        sat_date: RwSignal::new(None),
     };
     let show_perf = params.fps || params.test.is_some();
     let seed = params.seed.unwrap_or_else(fresh_seed);
@@ -340,6 +347,8 @@ pub fn App() -> impl IntoView {
         first_view: signals.first_view,
         satellite: signals.satellite,
         sat_credit: signals.sat_credit,
+        names: signals.names,
+        sat_date: signals.sat_date,
         method_section: RwSignal::new(None),
         plain_map: RwSignal::new(None),
         narrow: RwSignal::new(window_is_narrow()),
