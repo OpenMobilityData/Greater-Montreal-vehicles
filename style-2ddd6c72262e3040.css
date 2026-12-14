@@ -353,6 +353,11 @@ dd {
     color: var(--muted);
 }
 
+/* the image's day goes to the next line whole, never cut inside */
+#gmv-sat-date {
+    white-space: nowrap;
+}
+
 .signature {
     margin-top: 3px;
     font-size: 11px;
@@ -572,7 +577,7 @@ dd {
     flex: none;
 }
 
-/* the switch of the satellite image under the map: a tool with the small track of a switch */
+/* the switches of the satellite image under the map and of the names on it: a tool with the small track of a switch */
 .sat-switch {
     gap: 6px;
 }
