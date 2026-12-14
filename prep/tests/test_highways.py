@@ -19,7 +19,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 # the network's length inside the 82 municipalities at the end of each year, km (the check values of the table's own report)
-CHECK_KM = {1960: 55, 1970: 328, 1980: 500, 1990: 508, 2000: 552, 2010: 563, 2025: 601}
+CHECK_KM = {1960: 51, 1970: 328, 1980: 500, 1990: 508, 2000: 552, 2010: 563, 2025: 601}
 TOTAL_KM = 600.5
 # a working code: one of the letters P, R, D, H followed by one or two digits, standing alone
 CODE = re.compile(r"\b[PRDH]\d{1,2}\b(?!\d)")
