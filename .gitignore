@@ -5,3 +5,5 @@
 /target/
 **/*.rs.bk
 .DS_Store
+/dist-pub/
+__pycache__/
