@@ -418,12 +418,14 @@ City's file and has no other form.
 
 A folder, not a file: `static/data/underlay/`. The app fetches nothing of it until the reader switches the image on
 (it is off by default); then `underlay.json` and the 40 m image, and, from 30 m a pixel and closer, the 20 m tiles
-the view shows. 4,385,487 bytes in all: `u40.webp` 1,030,758; the 110 tiles 3,351,524 together; the JSON 3,205.
+the view shows, and from 15 m a pixel and closer its 10 m tiles as well. 14,028,391 bytes in all: `u40.webp` 1,030,758;
+the 110 tiles at 20 m 3,351,524 together; the 399 tiles at 10 m 9,636,624 together; the JSON 9,485.
 
 ```
 underlay/underlay.json
 underlay/u40.webp                 one image, 40 m a pixel, 2,604 x 2,352 pixels
 underlay/t20/<col>_<row>.webp     110 tiles, 20 m a pixel, 512 x 512 pixels (the last column 88 wide, the last row 96 high)
+underlay/t10/<col>_<row>.webp     399 tiles, 10 m a pixel, 512 x 512 pixels (the last column 176 wide, the last row 192 high)
 ```
 
 **The images.** WebP, lossy (quality 90), three colours, no transparency. EPSG:32188, **north up** (the first row of
@@ -439,8 +441,10 @@ decodes WebP (Chrome 32, Firefox 65, Safari 14 and later).
 (`pixels_without_image` is 0; the program stops otherwise), so the files carry no mask: where the image ends
 (the rectangle's edge) the app feathers it into its own ground colours by a rule of its own, from the rectangle.
 
-**The tiles.** Tile (`col`, `row`) covers, in metres, `x` from `rectangle[0] + col x 10240` and `y` down from
-`rectangle[3] - row x 10240`; its width and height in pixels are in `tiles` (512, or less on the last column and
+**The tiles.** Two levels on the same rectangle: 20 m a pixel (the mean of 4 pixels of the mosaic) and 10 m a pixel
+(the mosaic's own pixels: the satellite's 10 m pixels warped to EPSG:32188). A tile (`col`, `row`) of the 20 m level covers, in metres, `x`
+from `rectangle[0] + col x 10240` and `y` down from `rectangle[3] - row x 10240`; of the 10 m level, the same with
+5120, so that 10 m tile (`col`, `row`) lies inside 20 m tile (`col / 2`, `row / 2`, whole division); its width and height in pixels are in `tiles` (512, or less on the last column and
 the last row: the tiles are not padded). Every tile of the grid exists.
 
 ```
@@ -455,7 +459,7 @@ the last row: the tiles are not padded). Every tile of the grid exists.
   "rectangle_rule", "orientation",                       sentences for people
   "image_format": "webp", "quality": 90,
   "lightening": 0.7, "lightening_rule",
-  "resampling",                                          a sentence: warped at 10 m (cubic), then means of 4 or 16 pixels
+  "resampling",                                          a sentence: warped at 10 m (cubic), then means of 4 or 16 pixels (none at 10 m)
   "pixels_without_image": 0,                             pixels of the rectangle outside every image
   "pixels_black_in_the_images": 2,                       pixels inside an image that are 0 in all three colours
   "u40": { "file": "u40.webp", "metres_per_pixel": 40, "width": 2604, "height": 2352, "bytes" },
@@ -464,7 +468,12 @@ the last row: the tiles are not padded). Every tile of the grid exists.
            "width": 5208, "height": 4704,                the whole level, in pixels
            "columns": 11, "rows": 10, "origin",
            "tiles": [ [col, row, width, height], … ],    the tiles that exist (all 110), row by row
-           "bytes" } }                                   of the 110 files together
+           "bytes" },                                    of the 110 files together
+  "t10": { the same fields: "name": "t10/{col}_{row}.webp", "metres_per_pixel": 10, "tile_pixels": 512,
+           "width": 10416, "height": 9408, "columns": 21, "rows": 19, "origin",
+           "tiles": [ … ],                                all 399, row by row
+           "bytes",                                      of the 399 files together
+           "quality": 90 } }                             of this level's files (the program's --quality-t10)
 ```
 
 In Rust: `rectangle: [f64; 4]`, `tiles: Vec<[u32; 4]>`, the sizes `u32`, `lightening: f64` (`src/map/underlay.rs`

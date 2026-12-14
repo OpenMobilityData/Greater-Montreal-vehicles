@@ -4,14 +4,20 @@
 //!
 //! One image at 40 m a pixel covers the 82 and 5 km around them; from
 //! `TILES_BELOW` metres a pixel and closer the tiles of 512 pixels at 20 m
-//! that the view shows are fetched, when the camera rests, and drawn over it.
+//! that the view shows are fetched, when the camera rests, and drawn over it;
+//! from `FINE_BELOW` metres a pixel and closer, the tiles at 10 m (the
+//! satellite's own pixel) in the same way, over the 20 m tiles: a 10 m tile
+//! is drawn once it and the 20 m tile that holds it are on the graphics card,
+//! and until then the 20 m tile shows.
 //! The files hold the image already lightened toward white: the shader only
 //! places it and feathers it at the edge of its rectangle. It is drawn at
 //! every scale, from the widest view to the closest: closer than 20 m a
 //! pixel the tiles are enlarged with linear filtering (a soft ground, never
 //! blocks), and within `SEAM_M` metres of a tile's edge the tile gives way
 //! to the 40 m image, which is one piece: enlarged tiles would otherwise show
-//! a step where two of them meet (each is filtered on its own). It is drawn
+//! a step where two of them meet (each is filtered on its own); a 10 m tile
+//! gives way in the same manner, within `SEAM_FINE_M`, to the 20 m level as
+//! that level is drawn there. It is drawn
 //! over the ground's fills and under the
 //! lines, the roads, the autoroutes and the dots; where there is no image the
 //! ground keeps its own colours.
@@ -43,8 +49,17 @@ pub const SEAM_M: f64 = 60.0;
 /// own « outside » colour at this opacity, so that the territory stays
 /// distinct (the address can give another for comparing: `?satveil=0–1`).
 pub const VEIL: f64 = 0.5;
-/// At least this many tiles are kept on the graphics card (more when a view shows more).
+/// The 10 m tiles are fetched and drawn from this many metres a CSS pixel and closer.
+pub const FINE_BELOW: f64 = 15.0;
+/// A 10 m tile gives way to the 20 m level over this many metres inside its own edge.
+pub const SEAM_FINE_M: f64 = 30.0;
+/// At least this many tiles of each level are kept on the graphics card (more when a view shows more).
 pub const TILE_CACHE: usize = 48;
+
+/// A tile: its level (the metres of one of its pixels: `L20` or `L10`), its column and its row.
+pub type Key = (u32, u32, u32);
+pub const L20: u32 = 20;
+pub const L10: u32 = 10;
 
 /// The opacity of the underlay at a scale (metres a CSS pixel): 1 at every
 /// scale. (Until December 14, 2026 it faded out between 5 and 3.5 m a pixel.)
@@ -56,6 +71,12 @@ pub fn opacity(_scale: f64) -> f64 {
 /// pixel to the closest view.
 pub fn tiles_wanted(scale: f64) -> bool {
     scale <= TILES_BELOW
+}
+
+/// Whether the 10 m tiles are wanted at a scale: from `FINE_BELOW` metres a
+/// pixel to the closest view.
+pub fn fine_wanted(scale: f64) -> bool {
+    scale <= FINE_BELOW
 }
 
 /// `underlay.json`, as far as the app reads it.
@@ -74,6 +95,7 @@ pub struct Meta {
     pub lightening: f64,
     pub u40: Wide,
     pub t20: Tiles,
+    pub t10: Tiles,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -102,14 +124,31 @@ impl Meta {
         (self.rectangle[2] - self.rectangle[0], self.rectangle[3] - self.rectangle[1])
     }
 
-    /// The side of a full tile, in metres.
-    fn tile_m(&self) -> f64 {
-        self.t20.tile_pixels as f64 * self.t20.metres_per_pixel
+    /// A level's description.
+    pub fn level(&self, level: u32) -> &Tiles {
+        if level == L10 {
+            &self.t10
+        } else {
+            &self.t20
+        }
+    }
+
+    /// The side of a full tile of a level, in metres.
+    fn tile_m(&self, level: u32) -> f64 {
+        let t = self.level(level);
+        t.tile_pixels as f64 * t.metres_per_pixel
     }
 
     /// The address of a tile, from the page.
-    pub fn tile_path(&self, col: u32, row: u32) -> String {
-        format!("{DIR}{}", self.t20.name.replace("{col}", &col.to_string()).replace("{row}", &row.to_string()))
+    pub fn tile_path(&self, (level, col, row): Key) -> String {
+        format!("{DIR}{}", self.level(level).name.replace("{col}", &col.to_string()).replace("{row}", &row.to_string()))
+    }
+
+    /// The 20 m tile that holds a 10 m tile (the two grids start at the same
+    /// corner and a 20 m tile is four 10 m tiles).
+    pub fn parent(&self, (_, col, row): Key) -> Key {
+        let n = (self.tile_m(L20) / self.tile_m(L10)).round() as u32;
+        (L20, col / n, row / n)
     }
 
     pub fn wide_path(&self) -> String {
@@ -118,10 +157,11 @@ impl Meta {
 
     /// A tile's place in map coordinates: its north-west corner, and its
     /// width and height in metres. `None` if the file lists no such tile.
-    pub fn tile_place(&self, col: u32, row: u32) -> Option<Place> {
-        let t = self.t20.tiles.iter().find(|t| t[0] == col && t[1] == row)?;
-        let m = self.t20.metres_per_pixel;
-        Some(Place { west: self.rectangle[0] + col as f64 * self.tile_m(), north: self.rectangle[3] - row as f64 * self.tile_m(), width: t[2] as f64 * m, height: t[3] as f64 * m })
+    pub fn tile_place(&self, (level, col, row): Key) -> Option<Place> {
+        let l = self.level(level);
+        let t = l.tiles.iter().find(|t| t[0] == col && t[1] == row)?;
+        let (m, side) = (l.metres_per_pixel, self.tile_m(level));
+        Some(Place { west: self.rectangle[0] + col as f64 * side, north: self.rectangle[3] - row as f64 * side, width: t[2] as f64 * m, height: t[3] as f64 * m })
     }
 
     /// The whole rectangle as a place.
@@ -130,10 +170,25 @@ impl Meta {
         Place { west: self.rectangle[0], north: self.rectangle[3], width: w, height: h }
     }
 
-    /// The tiles a view shows (the view: a rectangle in world coordinates,
-    /// that is, of the turned map), by column and row, in the file's order.
+    /// The tiles a view wants at a scale: the 20 m tiles it shows from
+    /// `TILES_BELOW` and closer, then the 10 m tiles it shows from
+    /// `FINE_BELOW` and closer; none at a wider scale.
+    pub fn wanted(&self, view: &Bounds, scale: f64) -> Vec<Key> {
+        let mut keys = Vec::new();
+        if tiles_wanted(scale) {
+            keys.extend(self.visible_tiles(L20, view));
+        }
+        if fine_wanted(scale) {
+            keys.extend(self.visible_tiles(L10, view));
+        }
+        keys
+    }
+
+    /// The tiles of a level that a view shows (the view: a rectangle in world
+    /// coordinates, that is, of the turned map), in the file's order.
     /// A tile is in the list when its rectangle and the view's overlap.
-    pub fn visible_tiles(&self, view: &Bounds) -> Vec<(u32, u32)> {
+    pub fn visible_tiles(&self, level: u32, view: &Bounds) -> Vec<Key> {
+        let tiles = self.level(level);
         // the view's corners on the map (north up): the range of columns and rows they span
         let corners = [from_world(view.x0, view.y0), from_world(view.x1, view.y0), from_world(view.x1, view.y1), from_world(view.x0, view.y1)];
         let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -143,23 +198,23 @@ impl Meta {
             x1 = x1.max(x);
             y1 = y1.max(y);
         }
-        let side = self.tile_m();
+        let side = self.tile_m(level);
         let col = |x: f64| ((x - self.rectangle[0]) / side).floor();
         let row = |y: f64| ((self.rectangle[3] - y) / side).floor();
-        let (c0, c1) = (col(x0).max(0.0), col(x1).min(self.t20.columns as f64 - 1.0));
-        let (r0, r1) = (row(y1).max(0.0), row(y0).min(self.t20.rows as f64 - 1.0));
+        let (c0, c1) = (col(x0).max(0.0), col(x1).min(tiles.columns as f64 - 1.0));
+        let (r0, r1) = (row(y1).max(0.0), row(y0).min(tiles.rows as f64 - 1.0));
         if c1 < c0 || r1 < r0 {
             return Vec::new();
         }
         let (c0, c1, r0, r1) = (c0 as u32, c1 as u32, r0 as u32, r1 as u32);
-        self.t20
+        tiles
             .tiles
             .iter()
             .filter(|t| t[0] >= c0 && t[0] <= c1 && t[1] >= r0 && t[1] <= r1)
             .filter(|t| {
                 // on the turned map the tile is a turned rectangle: it overlaps the view only if its own
                 // box there does (with the columns and rows above, the two rectangles' four axes are tried)
-                let Some(place) = self.tile_place(t[0], t[1]) else {
+                let Some(place) = self.tile_place((level, t[0], t[1])) else {
                     return false;
                 };
                 let mut b = Bounds::EMPTY;
@@ -169,7 +224,7 @@ impl Meta {
                 }
                 b.x1 > view.x0 && b.x0 < view.x1 && b.y1 > view.y0 && b.y0 < view.y1
             })
-            .map(|t| (t[0], t[1]))
+            .map(|t| (level, t[0], t[1]))
             .collect()
     }
 }
@@ -219,6 +274,12 @@ uniform sampler2D u_image;
 // half a pixel of it and the width of its seam in metres (0: the quad is the 40 m image itself)
 uniform sampler2D u_wide;
 uniform vec4 u_tile;
+// for a 10 m tile: the 20 m tile that holds it, where that tile lies in the whole rectangle (metres from
+// the west and north edges, and its size; a size of 0: the quad is not a 10 m tile), and half a pixel of
+// it and the width of its own seam
+uniform sampler2D u_parent;
+uniform vec4 u_parent_at;
+uniform vec2 u_parent_seam;
 // the size of the whole rectangle in metres, the width of the feather, the opacity
 uniform vec2 u_whole;
 uniform float u_feather;
@@ -236,7 +297,20 @@ void main() {
         vec2 e = min(v_uv, 1.0 - v_uv) * u_tile.xy;
         float t = smoothstep(u_tile.z, u_tile.w, min(e.x, e.y));
         if (t < 1.0) {
-            c = mix(texture(u_wide, v_m / u_whole).rgb, c, t);
+            vec3 under;
+            if (u_parent_at.z > 0.0) {
+                // the 20 m level as it is drawn there: the tile, and near its own edge the 40 m image
+                vec2 q = (v_m - u_parent_at.xy) / u_parent_at.zw;
+                under = texture(u_parent, q).rgb;
+                vec2 pe = min(q, 1.0 - q) * u_parent_at.zw;
+                float pt = smoothstep(u_parent_seam.x, u_parent_seam.y, min(pe.x, pe.y));
+                if (pt < 1.0) {
+                    under = mix(texture(u_wide, v_m / u_whole).rgb, under, pt);
+                }
+            } else {
+                under = texture(u_wide, v_m / u_whole).rgb;
+            }
+            c = mix(under, c, t);
         }
     }
     o_colour = vec4(c, u_alpha * f * f * (3.0 - 2.0 * f));
@@ -244,7 +318,7 @@ void main() {
 "#;
 
 struct Tile {
-    key: (u32, u32),
+    key: Key,
     texture: WebGlTexture,
     /// The last frame of the underlay that drew it.
     used: u64,
@@ -255,9 +329,13 @@ struct Tile {
 pub struct UnderlayStats {
     /// The 40 m image was drawn.
     pub wide: bool,
+    /// The tiles drawn, of both levels.
     pub tiles: u32,
-    /// The tiles of the view that are not on the graphics card yet.
+    /// The tiles the view wants, of both levels, that are not on the graphics card yet.
     pub missing: u32,
+    /// Of those, the 10 m tiles.
+    pub fine: u32,
+    pub fine_missing: u32,
     pub alpha: f32,
 }
 
@@ -277,6 +355,9 @@ pub struct UnderlayLayer {
     u_image: Option<WebGlUniformLocation>,
     u_wide: Option<WebGlUniformLocation>,
     u_tile: Option<WebGlUniformLocation>,
+    u_parent: Option<WebGlUniformLocation>,
+    u_parent_at: Option<WebGlUniformLocation>,
+    u_parent_seam: Option<WebGlUniformLocation>,
     wide: Option<WebGlTexture>,
     /// The tiles on the graphics card: a few dozen at most, looked up in order.
     tiles: Vec<Tile>,
@@ -307,6 +388,9 @@ impl UnderlayLayer {
             u_image: u("u_image"),
             u_wide: u("u_wide"),
             u_tile: u("u_tile"),
+            u_parent: u("u_parent"),
+            u_parent_at: u("u_parent_at"),
+            u_parent_seam: u("u_parent_seam"),
             program,
             vao,
             meta,
@@ -350,26 +434,31 @@ impl UnderlayLayer {
         self.wide.is_some()
     }
 
-    pub fn has_tile(&self, col: u32, row: u32) -> bool {
-        self.tiles.iter().any(|t| t.key == (col, row))
+    pub fn has_tile(&self, key: Key) -> bool {
+        self.tiles.iter().any(|t| t.key == key)
     }
 
     pub fn tiles_loaded(&self) -> usize {
         self.tiles.len()
     }
 
-    /// Put a tile on the graphics card; the tiles drawn longest ago go when
-    /// more than the cache holds are there (never one of `keep`, the tiles
-    /// of the view as it is).
-    pub fn set_tile(&mut self, gl: &Gl, col: u32, row: u32, image: &HtmlImageElement, keep: &[(u32, u32)]) -> Result<(), String> {
+    /// The 10 m tiles on the graphics card.
+    pub fn fine_loaded(&self) -> usize {
+        self.tiles.iter().filter(|t| t.key.0 == L10).count()
+    }
+
+    /// Put a tile on the graphics card; the tiles of its level drawn longest
+    /// ago go when more than the cache holds of that level are there (never
+    /// one of `keep`, the tiles the view wants as it is).
+    pub fn set_tile(&mut self, gl: &Gl, key: Key, image: &HtmlImageElement, keep: &[Key]) -> Result<(), String> {
         let texture = Self::texture(gl, image, false)?;
-        if let Some(i) = self.tiles.iter().position(|t| t.key == (col, row)) {
+        if let Some(i) = self.tiles.iter().position(|t| t.key == key) {
             gl.delete_texture(Some(&self.tiles.swap_remove(i).texture));
         }
-        self.tiles.push(Tile { key: (col, row), texture, used: self.frame });
-        let room = TILE_CACHE.max(keep.len() + 8);
-        while self.tiles.len() > room {
-            let oldest = self.tiles.iter().enumerate().filter(|(_, t)| t.key != (col, row) && !keep.contains(&t.key)).min_by_key(|(_, t)| t.used).map(|(i, _)| i);
+        self.tiles.push(Tile { key, texture, used: self.frame });
+        let room = cache_room(keep.iter().filter(|k| k.0 == key.0).count());
+        while self.tiles.iter().filter(|t| t.key.0 == key.0).count() > room {
+            let oldest = self.tiles.iter().enumerate().filter(|(_, t)| t.key.0 == key.0 && t.key != key && !keep.contains(&t.key)).min_by_key(|(_, t)| t.used).map(|(i, _)| i);
             let Some(i) = oldest else {
                 break;
             };
@@ -379,7 +468,9 @@ impl UnderlayLayer {
     }
 
     /// `seam`: for a tile, half a pixel of it and the width of its seam, in metres.
-    fn quad(&self, gl: &Gl, place: &Place, texture: &WebGlTexture, seam: Option<(f64, f64)>) {
+    /// `parent`: for a 10 m tile, the place of the 20 m tile that holds it
+    /// (its texture is bound on the third unit).
+    fn quad(&self, gl: &Gl, place: &Place, texture: &WebGlTexture, seam: Option<(f64, f64)>, parent: Option<&Place>) {
         let (ox, oy) = to_world(place.west, place.north);
         let (ex, ey) = to_world(place.west + place.width, place.north);
         let (sx, sy) = to_world(place.west, place.north - place.height);
@@ -389,13 +480,19 @@ impl UnderlayLayer {
         gl.uniform4f(self.u_within.as_ref(), (place.west - self.meta.rectangle[0]) as f32, (self.meta.rectangle[3] - place.north) as f32, place.width as f32, place.height as f32);
         let (half, width) = seam.unwrap_or((0.0, 0.0));
         gl.uniform4f(self.u_tile.as_ref(), place.width as f32, place.height as f32, half as f32, width as f32);
+        match parent {
+            Some(p) => gl.uniform4f(self.u_parent_at.as_ref(), (p.west - self.meta.rectangle[0]) as f32, (self.meta.rectangle[3] - p.north) as f32, p.width as f32, p.height as f32),
+            None => gl.uniform4f(self.u_parent_at.as_ref(), 0.0, 0.0, 0.0, 0.0),
+        }
         gl.bind_texture(Gl::TEXTURE_2D, Some(texture));
         gl.draw_arrays(Gl::TRIANGLES, 0, 6);
     }
 
     /// Draw the underlay for a view (a rectangle in world coordinates) at a
-    /// scale: the 20 m tiles of the view that are on the graphics card, over
-    /// the 40 m image where one of them is not there yet. Blending must be on.
+    /// scale: the 40 m image where a 20 m tile of the view is not on the
+    /// graphics card yet, the 20 m tiles that are, and over them, from
+    /// `FINE_BELOW` and closer, the 10 m tiles that are there with the 20 m
+    /// tile that holds them. Blending must be on.
     pub fn draw(&mut self, gl: &Gl, centre: [f32; 2], k: [f32; 2], view: &Bounds, scale: f64) -> UnderlayStats {
         let alpha = opacity(scale) as f32;
         let mut stats = UnderlayStats { alpha, ..UnderlayStats::default() };
@@ -406,14 +503,20 @@ impl UnderlayLayer {
             return stats;
         }
         self.frame += 1;
-        let visible = if tiles_wanted(scale) { self.meta.visible_tiles(view) } else { Vec::new() };
-        stats.missing = visible.iter().filter(|k| !self.has_tile(k.0, k.1)).count() as u32;
+        let visible = if tiles_wanted(scale) { self.meta.visible_tiles(L20, view) } else { Vec::new() };
+        let fine = if fine_wanted(scale) { self.meta.visible_tiles(L10, view) } else { Vec::new() };
+        let missing20 = visible.iter().filter(|k| !self.has_tile(**k)).count() as u32;
+        stats.fine_missing = fine.iter().filter(|k| !self.has_tile(**k)).count() as u32;
+        stats.missing = missing20 + stats.fine_missing;
+        // the 10 m tiles to draw: there, with the 20 m tile that holds them
+        let drawn_fine: Vec<Key> = fine.iter().copied().filter(|k| self.has_tile(*k) && self.has_tile(self.meta.parent(*k))).collect();
         gl.use_program(Some(&self.program));
         gl.bind_vertex_array(Some(&self.vao));
         gl.active_texture(Gl::TEXTURE0);
         gl.uniform1i(self.u_image.as_ref(), 0);
-        // the 40 m image stays on the second unit, for the tiles' seams
+        // the 40 m image stays on the second unit, for the tiles' seams; the third is for a 10 m tile's 20 m tile
         gl.uniform1i(self.u_wide.as_ref(), 1);
+        gl.uniform1i(self.u_parent.as_ref(), 2);
         gl.active_texture(Gl::TEXTURE1);
         gl.bind_texture(Gl::TEXTURE_2D, Some(wide));
         gl.active_texture(Gl::TEXTURE0);
@@ -423,30 +526,62 @@ impl UnderlayLayer {
         gl.uniform2f(self.u_whole.as_ref(), w as f32, h as f32);
         gl.uniform1f(self.u_feather.as_ref(), FEATHER_M as f32);
         gl.uniform1f(self.u_alpha.as_ref(), alpha);
+        let seam = (self.meta.t20.metres_per_pixel / 2.0, SEAM_M);
+        gl.uniform2f(self.u_parent_seam.as_ref(), seam.0 as f32, seam.1 as f32);
         // the 40 m image, unless the tiles of the view hide all of it
-        if visible.is_empty() || stats.missing > 0 {
-            self.quad(gl, &self.meta.whole(), wide, None);
+        if visible.is_empty() || missing20 > 0 {
+            self.quad(gl, &self.meta.whole(), wide, None, None);
             stats.wide = true;
         }
         let frame = self.frame;
-        let seam = Some((self.meta.t20.metres_per_pixel / 2.0, SEAM_M));
+        // the 20 m tiles (one whose 10 m tiles of the view are all drawn is hidden by them: it is kept, not drawn)
         for i in 0..self.tiles.len() {
-            if !visible.contains(&self.tiles[i].key) {
+            let key = self.tiles[i].key;
+            if key.0 != L20 || !visible.contains(&key) {
                 continue;
             }
             self.tiles[i].used = frame;
-            let tile = &self.tiles[i];
-            if let Some(place) = self.meta.tile_place(tile.key.0, tile.key.1) {
-                self.quad(gl, &place, &tile.texture, seam);
+            let mut children = fine.iter().filter(|k| self.meta.parent(**k) == key).peekable();
+            if children.peek().is_some() && children.all(|k| drawn_fine.contains(k)) {
+                continue;
+            }
+            if let Some(place) = self.meta.tile_place(key) {
+                self.quad(gl, &place, &self.tiles[i].texture, Some(seam), None);
                 stats.tiles += 1;
             }
         }
+        // the 10 m tiles, each with its 20 m tile on the third unit
+        let seam_fine = Some((self.meta.t10.metres_per_pixel / 2.0, SEAM_FINE_M));
+        for i in 0..self.tiles.len() {
+            let key = self.tiles[i].key;
+            if !drawn_fine.contains(&key) {
+                continue;
+            }
+            self.tiles[i].used = frame;
+            let parent = self.meta.parent(key);
+            let (Some(place), Some(parent_place), Some(j)) = (self.meta.tile_place(key), self.meta.tile_place(parent), self.tiles.iter().position(|t| t.key == parent)) else {
+                continue;
+            };
+            gl.active_texture(Gl::TEXTURE2);
+            gl.bind_texture(Gl::TEXTURE_2D, Some(&self.tiles[j].texture));
+            gl.active_texture(Gl::TEXTURE0);
+            self.quad(gl, &place, &self.tiles[i].texture, seam_fine, Some(&parent_place));
+            stats.tiles += 1;
+            stats.fine += 1;
+        }
+        gl.bind_texture(Gl::TEXTURE_2D, None);
+        gl.active_texture(Gl::TEXTURE2);
         gl.bind_texture(Gl::TEXTURE_2D, None);
         gl.active_texture(Gl::TEXTURE1);
         gl.bind_texture(Gl::TEXTURE_2D, None);
         gl.active_texture(Gl::TEXTURE0);
         stats
     }
+}
+
+/// How many tiles of a level the graphics card keeps, when a view wants `in_view` of them.
+pub fn cache_room(in_view: usize) -> usize {
+    TILE_CACHE.max(in_view + 8)
 }
 
 #[cfg(test)]
@@ -489,7 +624,7 @@ mod tests {
         let m = meta();
         let (cx, cy) = to_world(297_822.0, 5_041_878.0);
         for (w, h) in [(1568.0, 756.0), (390.0, 844.0)] {
-            let n = m.visible_tiles(&Camera { cx, cy, scale: 1.77 }.view(&Viewport::new(w, h, 1.0))).len();
+            let n = m.visible_tiles(L20, &Camera { cx, cy, scale: 1.77 }.view(&Viewport::new(w, h, 1.0))).len();
             assert!((1..=4).contains(&n), "{n}");
         }
     }
@@ -526,7 +661,8 @@ mod tests {
         assert!(SEAM_M > m.t20.metres_per_pixel / 2.0 && SEAM_M > m.u40.metres_per_pixel && SEAM_M < 0.01 * m.t20.tile_pixels as f64 * m.t20.metres_per_pixel);
         // the feather stays outside the 82
         assert!(FEATHER_M <= 4900.0);
-        assert_eq!(m.tile_path(3, 7), format!("data/underlay/{}", m.t20.name.replace("{col}", "3").replace("{row}", "7")));
+        assert_eq!(m.tile_path((L20, 3, 7)), format!("data/underlay/{}", m.t20.name.replace("{col}", "3").replace("{row}", "7")));
+        assert_eq!(m.tile_path((L10, 3, 7)), "data/underlay/t10/3_7.webp");
         println!("underlay: {} x {} km, {} tiles of {} px at {} m, the image of {}", w / 1e3, h / 1e3, m.t20.tiles.len(), m.t20.tile_pixels, m.t20.metres_per_pixel, m.date);
     }
 
@@ -536,7 +672,7 @@ mod tests {
     fn the_tiles_of_a_view() {
         let m = meta();
         let side = m.t20.tile_pixels as f64 * m.t20.metres_per_pixel;
-        let lattice = |view: &Bounds| -> Vec<(u32, u32)> {
+        let lattice = |view: &Bounds| -> Vec<Key> {
             let mut found = std::collections::BTreeSet::new();
             let n = 400;
             for i in 0..=n {
@@ -544,8 +680,8 @@ mod tests {
                     let (wx, wy) = (view.x0 + view.width() * i as f64 / n as f64, view.y0 + view.height() * j as f64 / n as f64);
                     let (x, y) = from_world(wx, wy);
                     let (c, r) = (((x - m.rectangle[0]) / side).floor(), ((m.rectangle[3] - y) / side).floor());
-                    if c >= 0.0 && r >= 0.0 && m.tile_place(c as u32, r as u32).is_some_and(|p| x < p.west + p.width && y > p.north - p.height) {
-                        found.insert((c as u32, r as u32));
+                    if c >= 0.0 && r >= 0.0 && m.tile_place((L20, c as u32, r as u32)).is_some_and(|p| x < p.west + p.width && y > p.north - p.height) {
+                        found.insert((L20, c as u32, r as u32));
                     }
                 }
             }
@@ -558,7 +694,7 @@ mod tests {
             for scale in [30.0, 20.0, 10.0, 4.0] {
                 let vp = Viewport::new(w, h, 1.0);
                 let view = Camera { cx, cy, scale }.view(&vp);
-                let mut got = m.visible_tiles(&view);
+                let mut got = m.visible_tiles(L20, &view);
                 got.sort();
                 let want = lattice(&view);
                 // the lattice can miss a tile whose corner alone enters the view; it never finds one that is not there
@@ -570,19 +706,93 @@ mod tests {
         println!("tiles of the views (three windows, at 30, 20, 10 and 4 m a pixel): {counts:?}");
         // a close view shows one tile, or the few that meet there
         let vp = Viewport::new(390.0, 844.0, 1.0);
-        let close = m.visible_tiles(&Camera { cx, cy, scale: 4.0 }.view(&vp));
+        let close = m.visible_tiles(L20, &Camera { cx, cy, scale: 4.0 }.view(&vp));
         assert!((1..=4).contains(&close.len()));
         // the tile under the point is among them
         let (c, r) = (((297_822.0 - m.rectangle[0]) / side).floor() as u32, ((m.rectangle[3] - 5_041_878.0) / side).floor() as u32);
-        assert!(close.contains(&(c, r)));
+        assert!(close.contains(&(L20, c, r)));
         // a view outside the rectangle shows none; a view of everything shows all
         let far = Bounds { x0: 500_000.0, y0: 500_000.0, x1: 510_000.0, y1: 510_000.0 };
-        assert!(m.visible_tiles(&far).is_empty());
+        assert!(m.visible_tiles(L20, &far).is_empty() && m.visible_tiles(L10, &far).is_empty() && m.wanted(&far, 2.0).is_empty());
         let all = Bounds { x0: -200_000.0, y0: -200_000.0, x1: 200_000.0, y1: 200_000.0 };
-        assert_eq!(m.visible_tiles(&all).len(), m.t20.tiles.len());
+        assert_eq!(m.visible_tiles(L20, &all).len(), m.t20.tiles.len());
+        assert_eq!(m.visible_tiles(L10, &all).len(), m.t10.tiles.len());
         // every tile's place lies inside the rectangle, and the places tile it without overlap
-        let area: f64 = m.t20.tiles.iter().map(|t| m.tile_place(t[0], t[1]).unwrap()).map(|p| p.width * p.height).sum();
+        let area: f64 = m.t20.tiles.iter().map(|t| m.tile_place((L20, t[0], t[1])).unwrap()).map(|p| p.width * p.height).sum();
         let (w, h) = m.size();
         assert!((area - w * h).abs() < 1.0);
+    }
+
+    /// The 10 m level: its file, its scale, and which tiles a view wants at each level.
+    #[test]
+    fn the_tiles_a_view_wants_at_each_level() {
+        let m = meta();
+        // the file: the same rectangle at twice the pixels, a 20 m tile is four 10 m tiles
+        let (w, h) = m.size();
+        assert_eq!((m.t10.metres_per_pixel, m.t10.tile_pixels, m.t20.metres_per_pixel, m.t20.tile_pixels), (10.0, 512, 20.0, 512));
+        assert_eq!(m.t10.tiles.len() as u32, m.t10.columns * m.t10.rows);
+        let across: u32 = m.t10.tiles.iter().filter(|t| t[1] == 0).map(|t| t[2]).sum();
+        let down: u32 = m.t10.tiles.iter().filter(|t| t[0] == 0).map(|t| t[3]).sum();
+        assert_eq!((across as f64 * 10.0, down as f64 * 10.0), (w, h));
+        let area: f64 = m.t10.tiles.iter().map(|t| m.tile_place((L10, t[0], t[1])).unwrap()).map(|p| p.width * p.height).sum();
+        assert!((area - w * h).abs() < 1.0);
+        for t in &m.t10.tiles {
+            let key = (L10, t[0], t[1]);
+            let (p, parent) = (m.tile_place(key).unwrap(), m.parent(key));
+            assert_eq!(parent, (L20, t[0] / 2, t[1] / 2));
+            let q = m.tile_place(parent).expect("every 10 m tile lies in a 20 m tile that exists");
+            assert!(p.west >= q.west && p.west + p.width <= q.west + q.width && p.north <= q.north && p.north - p.height >= q.north - q.height, "{key:?}");
+        }
+        // the scale: 10 m tiles from 15 m a pixel and closer, inside the 20 m tiles' range
+        assert_eq!(FINE_BELOW, 15.0);
+        assert!(FINE_BELOW < TILES_BELOW && !fine_wanted(15.01) && !fine_wanted(20.0) && !fine_wanted(30.0) && !fine_wanted(290.0));
+        for s in [15.0, 10.0, 5.0, 2.0, 1.77, 0.1] {
+            assert!(fine_wanted(s) && tiles_wanted(s), "{s}");
+        }
+        // a 10 m tile's seam: wider than half its pixel and than a 20 m pixel, a small part of the tile
+        assert!(SEAM_FINE_M > m.t10.metres_per_pixel / 2.0 && SEAM_FINE_M > m.t20.metres_per_pixel && SEAM_FINE_M < 0.01 * 5120.0);
+        // what a view wants, at boulevard Décarie and chemin Queen-Mary, in a desktop window and a phone's
+        let (cx, cy) = to_world(294_380.0, 5_038_300.0);
+        let mut counts = Vec::new();
+        for (ww, hh) in [(1568.0, 756.0), (390.0, 844.0)] {
+            let view = |scale: f64| Camera { cx, cy, scale }.view(&Viewport::new(ww, hh, 1.0));
+            // wider than 30 m a pixel: nothing; from 30 to above 15: the 20 m tiles only
+            assert!(m.wanted(&view(110.0), 110.0).is_empty() && m.wanted(&view(30.01), 30.01).is_empty());
+            for scale in [30.0, 20.0, 15.01] {
+                let keys = m.wanted(&view(scale), scale);
+                assert!(!keys.is_empty() && keys.iter().all(|k| k.0 == L20), "{scale}");
+                assert_eq!(keys, m.visible_tiles(L20, &view(scale)));
+            }
+            // from 15 m and closer: the 20 m tiles first, then the 10 m tiles, each inside a 20 m tile of the list
+            for scale in [15.0, 10.0, 5.0, 2.0, 1.77] {
+                let v = view(scale);
+                let keys = m.wanted(&v, scale);
+                let (n20, n10) = (keys.iter().filter(|k| k.0 == L20).count(), keys.iter().filter(|k| k.0 == L10).count());
+                assert!(n20 >= 1 && n10 >= 1 && keys[..n20].iter().all(|k| k.0 == L20), "{scale}");
+                assert_eq!(keys[n20..].to_vec(), m.visible_tiles(L10, &v));
+                for k in &keys[n20..] {
+                    assert!(keys[..n20].contains(&m.parent(*k)), "{k:?} at {scale}");
+                }
+                // counted another way: a lattice of points of the view never finds a 10 m tile the list lacks
+                let n = 300;
+                for i in 0..=n {
+                    for j in 0..=n {
+                        let (x, y) = from_world(v.x0 + v.width() * i as f64 / n as f64, v.y0 + v.height() * j as f64 / n as f64);
+                        let key = (L10, ((x - m.rectangle[0]) / 5120.0).floor() as u32, ((m.rectangle[3] - y) / 5120.0).floor() as u32);
+                        assert!(keys.contains(&key), "{key:?} at {scale}");
+                    }
+                }
+                // the view's tiles of each level fit that level's cache with room to spare
+                assert!(n10 <= TILE_CACHE && n20 <= TILE_CACHE && cache_room(n10) == TILE_CACHE);
+                counts.push((scale, n20, n10));
+            }
+            // a close view shows one 10 m tile, or the few that meet there
+            let close = m.visible_tiles(L10, &view(1.77));
+            assert!((1..=4).contains(&close.len()));
+            assert!(close.contains(&(L10, ((294_380.0 - m.rectangle[0]) / 5120.0).floor() as u32, ((m.rectangle[3] - 5_038_300.0) / 5120.0).floor() as u32)));
+        }
+        // a view that wants more than the cache holds is given room for all of them and eight more
+        assert_eq!(cache_room(60), 68);
+        println!("tiles wanted (scale, 20 m, 10 m), desktop then phone: {counts:?}");
     }
 }

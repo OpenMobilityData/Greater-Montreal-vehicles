@@ -100,7 +100,7 @@ reproduce, file by file: [`LICENSE-DATA.md`](LICENSE-DATA.md).
 | `grid.bin.gz` | 2,622,486 | the dots of the picture from 1899 to 2025 as counts by 50 m cell | tables that are not published (see below) | CC BY 4.0 |
 | `model_2026_2066.bin.gz` | 1,607,830 | the model after 2025, loaded only when that mode is switched on | the same | CC BY 4.0 |
 | `roads.json` | 421,934 (137,106) | for the close zoom: the main roads inside the 82 with their names; a label point for each of the 82 municipalities and of Montréal's 19 boroughs | OpenStreetMap; Ville de Montréal, Limites administratives de l'agglomération de Montréal | ODbL; © OpenStreetMap contributors; borough names CC BY 4.0 |
-| `underlay/` | 4,385,487 in 112 files | the optional satellite image under the map of dots, off by default: one image at 40 m a pixel and 110 tiles at 20 m a pixel, lightened toward white | Copernicus Sentinel-2, images of June 3, 2026 | Legal Notice on the use of Copernicus Sentinel Data and Service Information |
+| `underlay/` | 14,028,391 in 511 files | the optional satellite image under the map of dots, off by default: one image at 40 m a pixel, 110 tiles at 20 m a pixel and 399 tiles at 10 m a pixel (9,636,624 bytes, fetched only for the close views looked at), lightened toward white | Copernicus Sentinel-2, images of June 3, 2026 | Legal Notice on the use of Copernicus Sentinel Data and Service Information |
 
 The two `.gz` files are already compressed. The page, the program and the first four files above are read before
 the first picture; the grid of dots after it; the finer outlines and the roads later; the model and the satellite image only when

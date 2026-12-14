@@ -9,6 +9,7 @@ outlines.json and outlines_fine.json, and, when they are given, against the imag
 the 82 lies inside an image's footprint is not run, and the output says so. Limits stated here:
   u40                      at most U40_LIMIT bytes
   the 20 m tiles           at most T20_LIMIT bytes together
+  the 10 m tiles           at most T10_LIMIT bytes together
   the rectangle            holds the bounds of the 82 (both outline files) and MARGIN_M around them
   a pixel « with image »   in the 40 m image, no pixel of the territory is darker than the lightening allows
                            (a pixel never written would be black; a lightened pixel is at least 255 x lightening,
@@ -28,12 +29,13 @@ from PIL import Image
 REPO = Path(__file__).resolve().parents[2]
 U40_LIMIT = 2_000_000
 T20_LIMIT = 6_000_000
+T10_LIMIT = 10_000_000
 MARGIN_M = 5000
 TOLERANCE = 12
 CREDIT = "Contains modified Copernicus Sentinel data 2026"
 TERMS = "Legal Notice on the use of Copernicus Sentinel Data and Service Information"
 FIELDS = ["format", "signature", "what", "credit", "terms", "source", "scenes", "date", "crs", "units", "rectangle", "orientation",
-          "image_format", "quality", "lightening", "lightening_rule", "resampling", "pixels_without_image", "u40", "t20"]
+          "image_format", "quality", "lightening", "lightening_rule", "resampling", "pixels_without_image", "u40", "t20", "t10"]
 
 n_pass = 0
 
@@ -120,44 +122,62 @@ def main():
         fail(f"{w40['file']}: {size40:,} bytes, over {U40_LIMIT:,}")
     ok(f"{w40['file']}: decodes ({kind}, RGB) at {w40['width']} x {w40['height']}, covers the rectangle at {m} m a pixel; {size40:,} bytes (limit {U40_LIMIT:,})")
 
-    # ---- the 20 m tiles
-    t = u["t20"]
-    tp, tm = t["tile_pixels"], t["metres_per_pixel"]
-    if tp != 512 or tm != 20 or (t["width"] * tm, t["height"] * tm) != (x1 - x0, y1 - y0):
-        fail("the grid of tiles does not cover the rectangle at 20 m")
-    if t["columns"] != -(-t["width"] // tp) or t["rows"] != -(-t["height"] // tp):
-        fail("columns or rows")
-    listed = {(c, r) for c, r, _, _ in t["tiles"]}
-    if len(listed) != len(t["tiles"]) or listed != {(c, r) for c in range(t["columns"]) for r in range(t["rows"])}:
-        fail("the list of tiles is not the whole grid, each tile once")
-    on_disk = {f.name for f in (folder / "t20").iterdir()}
-    total, means = 0, []
-    mosaic = np.zeros((t["height"], t["width"], 3), np.uint8)
-    for c, r, tw, th in t["tiles"]:
-        name = t["name"].replace("{col}", str(c)).replace("{row}", str(r))
-        f = folder / name
-        if not f.is_file():
-            fail(f"no file {name}")
-        want = (min(tp, t["width"] - c * tp), min(tp, t["height"] - r * tp))
-        with Image.open(f) as im:
-            if im.format != kind or im.mode != "RGB" or im.size != (tw, th) or (tw, th) != want:
-                fail(f"{name}: {im.format}, {im.mode}, {im.size}; stated {tw} x {th}; the grid wants {want}")
-            a = np.asarray(im.convert("RGB"))
-        mosaic[r * tp:r * tp + th, c * tp:c * tp + tw] = a
-        total += f.stat().st_size
-        on_disk.discard(Path(name).name)
-    if on_disk:
-        fail(f"files in t20/ that the json does not list: {sorted(on_disk)[:5]}")
-    if total != t["bytes"]:
-        fail("the tiles' bytes are not the number stated")
-    if total > T20_LIMIT:
-        fail(f"the 20 m tiles: {total:,} bytes together, over {T20_LIMIT:,}")
-    full = sum(1 for _, _, tw, th in t["tiles"] if (tw, th) == (tp, tp))
-    ok(f"t20: {len(t['tiles'])} tiles listed ({t['columns']} x {t['rows']}), each exists and decodes at its stated size ({full} of 512 x 512, {len(t['tiles']) - full} narrower on the last column or row), none unlisted; {total:,} bytes together (limit {T20_LIMIT:,})")
+    # ---- the tiles: 20 m, then 10 m
+    def level(key, metres, limit):
+        t = u[key]
+        tp, tm = t["tile_pixels"], t["metres_per_pixel"]
+        if tp != 512 or tm != metres or (t["width"] * tm, t["height"] * tm) != (x1 - x0, y1 - y0):
+            fail(f"the grid of tiles does not cover the rectangle at {metres} m")
+        if t["columns"] != -(-t["width"] // tp) or t["rows"] != -(-t["height"] // tp):
+            fail(f"{key}: columns or rows")
+        if t["name"] != f"{key}/{{col}}_{{row}}.{ext}":
+            fail(f"{key}: the tiles' name {t['name']!r}")
+        listed = {(c, r) for c, r, _, _ in t["tiles"]}
+        if len(listed) != len(t["tiles"]) or listed != {(c, r) for c in range(t["columns"]) for r in range(t["rows"])}:
+            fail(f"{key}: the list of tiles is not the whole grid, each tile once")
+        on_disk = {f.name for f in (folder / key).iterdir()}
+        total = 0
+        mosaic = np.zeros((t["height"], t["width"], 3), np.uint8)
+        for c, r, tw, th in t["tiles"]:
+            name = t["name"].replace("{col}", str(c)).replace("{row}", str(r))
+            f = folder / name
+            if not f.is_file():
+                fail(f"no file {name}")
+            want = (min(tp, t["width"] - c * tp), min(tp, t["height"] - r * tp))
+            with Image.open(f) as im:
+                if im.format != kind or im.mode != "RGB" or im.size != (tw, th) or (tw, th) != want:
+                    fail(f"{name}: {im.format}, {im.mode}, {im.size}; stated {tw} x {th}; the grid wants {want}")
+                a = np.asarray(im.convert("RGB"))
+            mosaic[r * tp:r * tp + th, c * tp:c * tp + tw] = a
+            total += f.stat().st_size
+            on_disk.discard(Path(name).name)
+        if on_disk:
+            fail(f"files in {key}/ that the json does not list: {sorted(on_disk)[:5]}")
+        if total != t["bytes"]:
+            fail(f"{key}: the tiles' bytes are not the number stated")
+        if total > limit:
+            fail(f"the {metres} m tiles: {total:,} bytes together, over {limit:,}")
+        full = sum(1 for _, _, tw, th in t["tiles"] if (tw, th) == (tp, tp))
+        ok(f"{key}: {len(t['tiles'])} tiles listed ({t['columns']} x {t['rows']}), each exists and decodes at its stated size ({full} of 512 x 512, {len(t['tiles']) - full} narrower on the last column or row), none unlisted; {total:,} bytes together (limit {limit:,})")
+        return t, mosaic
+
+    def halved(a):
+        h2, w2 = a.shape[0] // 2, a.shape[1] // 2
+        return a[:h2 * 2, :w2 * 2].reshape(h2, 2, w2, 2, 3).astype(np.float32).mean(axis=(1, 3))
+
+    t, mosaic = level("t20", 20, T20_LIMIT)
+    t10, mosaic10 = level("t10", 10, T10_LIMIT)
+    if (t10["width"], t10["height"]) != (2 * t["width"], 2 * t["height"]) or not 1 <= t10.get("quality", 0) <= 100:
+        fail("the 10 m level is not twice the 20 m level in pixels, or states no quality")
+    if sorted(f.name for f in folder.iterdir()) != sorted(["underlay.json", w40["file"], "t20", "t10"]):
+        fail(f"the folder holds something else: {sorted(f.name for f in folder.iterdir())}")
+    diff10 = np.abs(halved(mosaic10) - mosaic.astype(np.float32))
+    if diff10.mean() > 2.5 or mosaic10.max(axis=2).min() < 255 * u["lightening"] - TOLERANCE:
+        fail(f"the 10 m tiles, averaged to 20 m, differ from the 20 m tiles by {diff10.mean():.2f} levels on average, or a pixel of them is darker than a lightened pixel can be ({mosaic10.max(axis=2).min()})")
+    ok(f"the 10 m tiles put together and averaged to 20 m are the 20 m tiles (mean difference {diff10.mean():.2f} of 255 levels, lossy coding); their darkest pixel: {mosaic10.max(axis=2).min()}; the folder holds nothing else")
 
     # ---- the tiles and the 40 m image are the same picture
-    h2, w2 = t["height"] // 2, t["width"] // 2
-    half = mosaic[:h2 * 2, :w2 * 2].reshape(h2, 2, w2, 2, 3).astype(np.float32).mean(axis=(1, 3))
+    half = halved(mosaic)
     diff = np.abs(half - wide.astype(np.float32))
     if diff.mean() > 2.5:
         fail(f"the 20 m tiles, averaged to 40 m, differ from the 40 m image by {diff.mean():.2f} levels on average")

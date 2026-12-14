@@ -45,7 +45,7 @@
 //!
 //! The satellite image under the map of dots (`underlay.rs`): off by default;
 //! `set_satellite` switches it, `ensure_underlay` fetches its description and
-//! its 40 m image the first time, and `request_tiles` fetches the 20 m tiles
+//! its 40 m image the first time, and `request_tiles` fetches the 20 m and 10 m tiles
 //! of the view when the camera has come to rest (with the names). With it
 //! off, a frame makes the calls it made before the underlay existed.
 
@@ -439,10 +439,10 @@ struct MapCore {
     sat_veil: f64,
     /// Its description and its 40 m image were asked for.
     underlay_requested: bool,
-    /// The 20 m tiles on their way (until they are on the graphics card).
-    tiles_in_flight: Vec<(u32, u32)>,
+    /// The tiles on their way (until they are on the graphics card).
+    tiles_in_flight: Vec<underlay::Key>,
     /// The tiles that have arrived, decoded, and wait for their frame.
-    tiles_arrived: Vec<(u32, u32, web_sys::HtmlImageElement)>,
+    tiles_arrived: Vec<(underlay::Key, web_sys::HtmlImageElement)>,
     /// The frames that drew the underlay, and what the test drivers were last told.
     underlay_frames: Rc<Cell<u64>>,
     told_underlay: Option<(bool, bool, UnderlayStats, usize, usize)>,
@@ -938,6 +938,8 @@ impl MapCore {
             "alpha": stats.alpha, "tiles_loaded": loaded, "tiles_in_flight": self.tiles_in_flight.len(), "scale": self.cam.scale,
             "water": if self.sat_water == gl::Water::Image { "image" } else { "plain" }, "frames": self.underlay_frames.get(),
             "tiles_below": underlay::TILES_BELOW, "veil": self.sat_veil,
+            "fine_below": underlay::FINE_BELOW, "fine_drawn": stats.fine, "fine_missing": stats.fine_missing,
+            "fine_loaded": self.renderer.as_ref().and_then(|r| r.underlay.as_ref()).map(|u| u.fine_loaded()).unwrap_or(0),
         });
         set_global("gmvUnderlay", &JsValue::from_str(&json.to_string()));
     }
@@ -948,14 +950,14 @@ impl MapCore {
         let view = self.cam.view(&self.vp);
         let scale = self.cam.scale;
         let n = self.tiles_arrived.len().min(TILE_UPLOADS_PER_FRAME);
-        for (col, row, image) in self.tiles_arrived.drain(..n) {
-            self.tiles_in_flight.retain(|t| *t != (col, row));
+        for (tile, image) in self.tiles_arrived.drain(..n) {
+            self.tiles_in_flight.retain(|t| *t != tile);
             let Some(r) = &mut self.renderer else {
                 continue;
             };
             if let Some(layer) = &mut r.underlay {
-                let keep = if underlay::tiles_wanted(scale) { layer.meta.visible_tiles(&view) } else { Vec::new() };
-                if let Err(e) = layer.set_tile(&r.gl, col, row, &image, &keep) {
+                let keep = layer.meta.wanted(&view, scale);
+                if let Err(e) = layer.set_tile(&r.gl, tile, &image, &keep) {
                     web_sys::console::warn_1(&JsValue::from_str(&format!("a tile of the satellite image: {e}")));
                 }
             }
@@ -1298,10 +1300,11 @@ impl MapCore {
         if self.sat && !self.density_tab {
             let u = self.stats.underlay;
             lines.push(line(format!(
-                "satellite image: {}; opacity {:.2}; 20 m tiles drawn {}, not there yet {}, on the graphics card {}",
+                "satellite image: {}; opacity {:.2}; tiles drawn {} ({} at 10 m), not there yet {}, on the graphics card {}",
                 if !self.underlay_ready() { "loading" } else if u.wide { "the 40 m image drawn" } else if u.tiles > 0 { "tiles only" } else { "not drawn at this scale" },
                 u.alpha,
                 u.tiles,
+                u.fine,
                 u.missing,
                 self.renderer.as_ref().and_then(|r| r.underlay.as_ref()).map(|l| l.tiles_loaded()).unwrap_or(0)
             )));
@@ -3117,7 +3120,10 @@ impl MapHandle {
         wasm_bindgen_futures::spawn_local(async move {
             let result: Result<(String, [f64; 3]), String> = async {
                 let t0 = now_ms();
-                let meta: underlay::Meta = crate::data::loader::fetch_json(underlay::META).await?;
+                // the build's stamp is added to the address so that a browser never pairs this program with an
+                // earlier copy of the description it kept (the description gained a level on December 14, 2026)
+                let meta_url = format!("{}?v={}", underlay::META, crate::components::charts::BUILD_STAMP);
+                let meta: underlay::Meta = crate::data::loader::fetch_json(&meta_url).await?;
                 let t1 = now_ms();
                 let image = load_image(&meta.wide_path()).await?;
                 let t2 = now_ms();
@@ -3160,14 +3166,15 @@ impl MapHandle {
         });
     }
 
-    /// Fetch the 20 m tiles of the view as it is that are not on the
-    /// graphics card yet: called when the camera has come to rest (with the
-    /// names), and only inside the tiles' range of scales. Nothing is
+    /// Fetch the tiles of the view as it is that are not on the graphics
+    /// card yet (the 20 m tiles, and from `FINE_BELOW` and closer the 10 m
+    /// tiles): called when the camera has come to rest (with the
+    /// names), and only inside each level's range of scales. Nothing is
     /// cancelled: a tile asked for arrives, waits for its frame (two are
     /// handed to the graphics card a frame), and the cache drops the tiles
     /// drawn longest ago.
     pub fn request_tiles(&self) {
-        let wanted: Vec<(u32, u32, String)> = {
+        let wanted: Vec<(underlay::Key, String)> = {
             let mut guard = self.0.core.borrow_mut();
             let core = &mut *guard;
             if !core.sat || core.density_tab || !core.active || !underlay::tiles_wanted(core.cam.scale) {
@@ -3177,19 +3184,19 @@ impl MapHandle {
             let Some(layer) = core.renderer.as_ref().and_then(|r| r.underlay.as_ref()).filter(|l| l.has_wide()) else {
                 return;
             };
-            let wanted: Vec<(u32, u32, String)> = layer
+            let wanted: Vec<(underlay::Key, String)> = layer
                 .meta
-                .visible_tiles(&view)
+                .wanted(&view, core.cam.scale)
                 .into_iter()
-                .filter(|&(c, r)| !layer.has_tile(c, r) && !core.tiles_in_flight.contains(&(c, r)))
-                .map(|(c, r)| (c, r, layer.meta.tile_path(c, r)))
+                .filter(|&k| !layer.has_tile(k) && !core.tiles_in_flight.contains(&k))
+                .map(|k| (k, layer.meta.tile_path(k)))
                 .collect();
-            for (c, r, _) in &wanted {
-                core.tiles_in_flight.push((*c, *r));
+            for (k, _) in &wanted {
+                core.tiles_in_flight.push(*k);
             }
             wanted
         };
-        for (col, row, path) in wanted {
+        for (tile, path) in wanted {
             let handle = self.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let image = load_image(&path).await;
@@ -3197,9 +3204,9 @@ impl MapHandle {
                     // a tile that has arrived waits for its frame: a few are handed to the graphics card a frame
                     let mut core = handle.0.core.borrow_mut();
                     match image {
-                        Ok(image) => core.tiles_arrived.push((col, row, image)),
+                        Ok(image) => core.tiles_arrived.push((tile, image)),
                         Err(e) => {
-                            core.tiles_in_flight.retain(|t| *t != (col, row));
+                            core.tiles_in_flight.retain(|t| *t != tile);
                             web_sys::console::warn_1(&JsValue::from_str(&e));
                         }
                     }

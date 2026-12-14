@@ -12,6 +12,7 @@ What it writes, all north up in EPSG:32188 (the app turns the map itself), over 
 --margin-km », grown to whole multiples of 80 m:
   u40.<ext>              one image at 40 m a pixel
   t20/<col>_<row>.<ext>  tiles of 512 pixels at 20 m a pixel (the last column and the last row are narrower)
+  t10/<col>_<row>.<ext>  tiles of 512 pixels at 10 m a pixel, the images' own pixel (the same; --quality-t10)
   underlay.json          the rectangle, the pixel sizes, the tile grid, the tiles that exist, the scenes, the credit
 
 The image is lightened toward white before it is written (--lighten, 0.7: value + (255 - value) x 0.7), so that the
@@ -19,7 +20,7 @@ dots keep the contrast they have on the plain ground; the files hold the lighten
 
 The program stops if a pixel of the rectangle lies outside every image (the app feathers the image at the rectangle's edge with a
 rule of its own, and the files carry no transparency). It downloads nothing. Needs rasterio, numpy and Pillow with
-WebP. The images are read once and held in memory (about 1 GB); nothing else is written.
+WebP. The images are read once and held in memory; nothing else is written.
 """
 import argparse
 import io
@@ -38,6 +39,7 @@ TERMS = "Legal Notice on the use of Copernicus Sentinel Data and Service Informa
 SOURCE_M = 10          # the images' own pixel, and the size of the mosaic
 WIDE_M = 40
 TILE_M = 20
+FINE_M = 10            # the second level of tiles: the mosaic itself, lightened
 TILE_PX = 512
 SNAP_M = 80            # the rectangle's sides are whole multiples of this (so 10, 20 and 40 m pixels share their edges)
 
@@ -106,6 +108,33 @@ def lighten_and_shrink(img10, factor, lighten):
     return np.clip(np.rint(a), 0, 255).astype(np.uint8)
 
 
+def tile_level(level, m, out, sub, ext, fmt, quality):
+    """Write a level's tiles of TILE_PX pixels in out/sub/ and return its entry of underlay.json."""
+    h, w = level.shape[:2]
+    cols, rows = -(-w // TILE_PX), -(-h // TILE_PX)
+    tiles, total = [], 0
+    for row in range(rows):
+        for col in range(cols):
+            part = level[row * TILE_PX:(row + 1) * TILE_PX, col * TILE_PX:(col + 1) * TILE_PX]
+            blob = encode(np.ascontiguousarray(part), fmt, quality)
+            (out / sub / f"{col}_{row}.{ext}").write_bytes(blob)
+            tiles.append([col, row, int(part.shape[1]), int(part.shape[0])])
+            total += len(blob)
+    print(f"{sub}: {len(tiles)} tiles ({cols} x {rows}), {total:,} bytes", flush=True)
+    return {
+        "name": f"{sub}/{{col}}_{{row}}.{ext}",
+        "metres_per_pixel": m,
+        "tile_pixels": TILE_PX,
+        "width": int(w),
+        "height": int(h),
+        "columns": cols,
+        "rows": rows,
+        "origin": "column 0 is the western edge of the rectangle, row 0 its northern edge",
+        "tiles": tiles,
+        "bytes": total,
+    }
+
+
 def encode(a, fmt, quality):
     from PIL import Image
 
@@ -127,6 +156,7 @@ def main():
     p.add_argument("--lighten", type=float, default=0.7, help="the share of the way to white (0: the image as it is)")
     p.add_argument("--format", choices=["webp", "jpeg"], default="webp")
     p.add_argument("--quality", type=int, default=90)
+    p.add_argument("--quality-t10", type=int, default=None, help="the quality of the 10 m tiles (by default, --quality)")
     p.add_argument("--sizes-only", action="store_true", help="print what the files would weigh in both formats at a few qualities, lightened and not; write nothing")
     args = p.parse_args()
 
@@ -161,15 +191,19 @@ def main():
     if args.sizes_only:
         for lighten in (0.0, args.lighten):
             wide, fine = lighten_and_shrink(img10, WIDE_M // SOURCE_M, lighten), lighten_and_shrink(img10, TILE_M // SOURCE_M, lighten)
+            own = lighten_and_shrink(img10, FINE_M // SOURCE_M, lighten)
             for fmt, q in (("jpeg", 70), ("jpeg", 85), ("jpeg", 92), ("webp", 70), ("webp", 82), ("webp", 85), ("webp", 90)):
                 n40 = len(encode(wide, fmt, q))
                 n20 = sum(len(encode(fine[r:r + TILE_PX, c:c + TILE_PX], fmt, q)) for r in range(0, fine.shape[0], TILE_PX) for c in range(0, fine.shape[1], TILE_PX))
-                print(f"lightening {lighten:g}  {fmt:4} quality {q}: u40 {n40:>9,} bytes; the 20 m tiles {n20:>10,} bytes", flush=True)
+                n10 = sum(len(encode(np.ascontiguousarray(own[r:r + TILE_PX, c:c + TILE_PX]), fmt, q)) for r in range(0, own.shape[0], TILE_PX) for c in range(0, own.shape[1], TILE_PX))
+                print(f"lightening {lighten:g}  {fmt:4} quality {q}: u40 {n40:>9,} bytes; the 20 m tiles {n20:>10,} bytes; the 10 m tiles {n10:>10,} bytes", flush=True)
         return
 
     ext = "webp" if args.format == "webp" else "jpg"
+    quality10 = args.quality if args.quality_t10 is None else args.quality_t10
     (out / "t20").mkdir(parents=True, exist_ok=True)
-    for old in list(out.glob("u40.*")) + list((out / "t20").glob("*")):
+    (out / "t10").mkdir(parents=True, exist_ok=True)
+    for old in list(out.glob("u40.*")) + list((out / "t20").glob("*")) + list((out / "t10").glob("*")):
         old.unlink()
 
     wide = lighten_and_shrink(img10, WIDE_M // SOURCE_M, args.lighten)
@@ -178,23 +212,14 @@ def main():
     u40 = {"file": f"u40.{ext}", "metres_per_pixel": WIDE_M, "width": int(wide.shape[1]), "height": int(wide.shape[0]), "bytes": len(blob)}
     print(f"u40.{ext}: {wide.shape[1]} x {wide.shape[0]}, {len(blob):,} bytes", flush=True)
 
-    fine = lighten_and_shrink(img10, TILE_M // SOURCE_M, args.lighten)
-    fh, fw = fine.shape[:2]
-    cols, rows = -(-fw // TILE_PX), -(-fh // TILE_PX)
-    tiles, total = [], 0
-    for row in range(rows):
-        for col in range(cols):
-            part = fine[row * TILE_PX:(row + 1) * TILE_PX, col * TILE_PX:(col + 1) * TILE_PX]
-            blob = encode(np.ascontiguousarray(part), args.format, args.quality)
-            (out / "t20" / f"{col}_{row}.{ext}").write_bytes(blob)
-            tiles.append([col, row, int(part.shape[1]), int(part.shape[0])])
-            total += len(blob)
-    print(f"t20: {len(tiles)} tiles ({cols} x {rows}), {total:,} bytes", flush=True)
+    t20 = tile_level(lighten_and_shrink(img10, TILE_M // SOURCE_M, args.lighten), TILE_M, out, "t20", ext, args.format, args.quality)
+    t10 = tile_level(lighten_and_shrink(img10, FINE_M // SOURCE_M, args.lighten), FINE_M, out, "t10", ext, args.format, quality10)
+    t10["quality"] = quality10
 
     doc = {
         "format": FORMAT,
         "signature": SIGNATURE,
-        "what": "an optional image of the ground for the map of dots, off by default: one image at 40 m a pixel and tiles of 512 pixels at 20 m a pixel, "
+        "what": "an optional image of the ground for the map of dots, off by default: one image at 40 m a pixel and tiles of 512 pixels at 20 m and at 10 m a pixel, "
                 "north up, lightened toward white; made from Copernicus Sentinel-2 true-colour images",
         "credit": f"Contains modified Copernicus Sentinel data {date[:4]}",
         "terms": TERMS,
@@ -210,22 +235,12 @@ def main():
         "quality": args.quality,
         "lightening": args.lighten,
         "lightening_rule": "each of the three colour values v (0 to 255) is written as v + (255 - v) x lightening, after the pixels are averaged",
-        "resampling": f"warped to {CRS} at {SOURCE_M} m (cubic); a 20 m or 40 m pixel is the mean of its 4 or 16 pixels of {SOURCE_M} m",
+        "resampling": f"warped to {CRS} at {SOURCE_M} m (cubic); a 20 m or 40 m pixel is the mean of its 4 or 16 pixels of {SOURCE_M} m, a 10 m pixel is the warped pixel",
         "pixels_without_image": missing,
         "pixels_black_in_the_images": black,
         "u40": u40,
-        "t20": {
-            "name": f"t20/{{col}}_{{row}}.{ext}",
-            "metres_per_pixel": TILE_M,
-            "tile_pixels": TILE_PX,
-            "width": int(fw),
-            "height": int(fh),
-            "columns": cols,
-            "rows": rows,
-            "origin": "column 0 is the western edge of the rectangle, row 0 its northern edge",
-            "tiles": tiles,
-            "bytes": total,
-        },
+        "t20": t20,
+        "t10": t10,
     }
     (out / "underlay.json").write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"underlay.json written in {out.name}/", flush=True)
