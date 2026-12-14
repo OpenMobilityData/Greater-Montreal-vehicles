@@ -1,0 +1,1610 @@
+/* Cars in Greater Montréal, 1899–2025.
+   Sober: the video's palette, the system's fonts, no decoration.
+   The map fills the window; the panels lie over it.
+   Narrow windows (a phone held upright): the header across the top, the
+   legend and the controls across the bottom.
+   Wide windows: the header and the legend in a column on the left, the
+   controls along the bottom of the map.
+   Over the map: the north arrow, the markers (a line under the header in a
+   narrow window, a small panel at the top right in a wide one), the panel of
+   a selection (above the legend in a narrow window, between the header and
+   the legend in a wide one).
+   Four tabs (Map, Density, Charts, Method): along the bottom edge in a
+   narrow window, under the thumb; at the top of the left column in a wide
+   one. The Density tab draws on the map's canvas, with a legend of its own.
+   The Charts and Method tabs are pages that scroll, over the map (which
+   stays in the page, hidden, and draws nothing meanwhile).
+   One theme, a light one: the page says so (`color-scheme`), and every
+   colour swatch carries a thin light ring and a thin dark line around it, so
+   that it reads on a light ground and on a ground an extension has darkened. */
+
+:root {
+    color-scheme: only light;
+    --ink: #222222;
+    --muted: #555555;
+    --panel: rgba(255, 255, 255, 0.94);
+    --rule: #cfcfcf;
+    --dark: #3a3a3a;
+    --navy: #1b3a6b;
+    --outside: #f4ecdc;
+    /* the strips of the window the panels cover; written by the app */
+    --gmv-left: 0px;
+    --gmv-top: 0px;
+    --gmv-bottom: 0px;
+    /* where the header ends and the legend starts; written by the app */
+    --gmv-header-bottom: 0px;
+    --gmv-legend-top: 100%;
+    --side: 366px;
+    /* the height of the markers' line in a narrow window */
+    --markers-line: 26px;
+    /* the height of the row of tabs: a target for a thumb */
+    --tabs-h: 45px;
+}
+
+html,
+body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: var(--outside);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.3;
+    -webkit-text-size-adjust: 100%;
+}
+
+p,
+h1,
+h2,
+h3,
+ul,
+dl,
+dd {
+    margin: 0;
+    padding: 0;
+}
+
+.app {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+}
+
+/* the map and its panels: hidden, not removed, under the other tabs */
+.map-view {
+    position: absolute;
+    inset: 0;
+}
+
+.map-view.away {
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.map {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+    outline: none;
+}
+
+.map:active {
+    cursor: grabbing;
+}
+
+/* the road and place names, on a canvas of their own over the map: they let
+   the pointer through, and fade while the map moves */
+.labels {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.14s linear;
+}
+
+.no-webgl .labels {
+    display: none;
+}
+
+/* the credits of the roads and of the names, over the map where they are drawn */
+.credit {
+    position: absolute;
+    right: 6px;
+    bottom: calc(var(--gmv-bottom) + 4px);
+    max-width: min(70%, 560px);
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.82);
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.25;
+    text-align: right;
+    pointer-events: none;
+}
+
+.panel {
+    box-sizing: border-box;
+    background: var(--panel);
+}
+
+/* ---------------------------------------------------------------- header */
+
+.header {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 7px;
+    border-bottom: 1px solid var(--rule);
+}
+
+.title-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.header h1 {
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: 0;
+}
+
+.lang {
+    flex: none;
+    min-width: 40px;
+    min-height: 30px;
+    padding: 2px 8px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: #ffffff;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.year-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 2px;
+}
+
+.year {
+    font-size: 21px;
+    font-weight: 650;
+    white-space: nowrap;
+}
+
+.end-of {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--muted);
+}
+
+.year-number,
+.count {
+    font-variant-numeric: tabular-nums;
+}
+
+.count {
+    font-size: 21px;
+    font-weight: 650;
+    min-height: 1.3em;
+}
+
+.count-label {
+    font-size: 11.5px;
+    color: var(--muted);
+    text-align: right;
+    min-height: 1.3em;
+}
+
+.status {
+    margin-top: 3px;
+    font-size: 12px;
+    /* room for the longest line: the fixed line of the model after 2025 is
+       four lines in a narrow window (the longest status line is three), and
+       the room is kept always, so that switching the model on moves nothing */
+    min-height: 5.2em;
+}
+
+/* ---------------------------------------------------------------- bottom */
+
+.bottom {
+    position: absolute;
+    left: 0;
+    right: 0;
+    /* above the row of tabs */
+    bottom: calc(var(--tabs-h) + env(safe-area-inset-bottom, 0px));
+    display: flex;
+    flex-direction: column;
+    pointer-events: none;
+}
+
+.bottom > * {
+    pointer-events: auto;
+}
+
+.legend {
+    padding: 6px 12px 5px;
+    border-top: 1px solid var(--rule);
+    font-size: 11.5px;
+}
+
+.legend-fixed {
+    font-weight: 600;
+}
+
+.legend-classes {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px 12px;
+    margin-top: 2px;
+    /* two lines on a narrow window, whatever the year */
+    min-height: 2.6em;
+    align-content: flex-start;
+}
+
+.legend-classes li {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.swatch {
+    display: inline-block;
+    flex: none;
+    width: 9px;
+    height: 9px;
+    /* room for the ring and the line around it */
+    margin: 2px;
+    border-radius: 50%;
+    /* a thin light ring, then a thin dark line: the colour reads on a light or on a dark ground */
+    box-shadow: 0 0 0 1px #ffffff, 0 0 0 2px rgba(34, 34, 34, 0.62);
+}
+
+.swatch.square {
+    width: 13px;
+    border-radius: 2px;
+}
+
+/* ---- the legend of the density view */
+
+.legend-levels {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px 9px;
+    margin-top: 3px;
+    min-height: 2.9em;
+    align-content: flex-start;
+    font-variant-numeric: tabular-nums;
+}
+
+.legend-levels li {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.density-lines {
+    margin-top: 3px;
+}
+
+.density-lines span {
+    display: block;
+}
+
+.density-model {
+    margin-top: 3px;
+    padding: 2px 6px;
+    border-left: 3px solid var(--navy);
+    background: #f1f1f1;
+}
+
+.legend-fuel {
+    color: var(--muted);
+    min-height: 2.6em;
+}
+
+.scale-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px 7px;
+    margin-top: 3px;
+}
+
+.scale-bar {
+    display: inline-block;
+    box-sizing: border-box;
+    height: 6px;
+    border: 1.5px solid var(--dark);
+    border-top: none;
+}
+
+.scale-label {
+    font-variant-numeric: tabular-nums;
+    min-width: 3.6em;
+}
+
+.legend-note {
+    color: var(--muted);
+}
+
+/* the credit of the satellite image, while it is switched on */
+.legend-credit {
+    margin-top: 3px;
+    font-size: 10.5px;
+    color: var(--muted);
+}
+
+.signature {
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+}
+
+.controls {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px 12px 6px;
+    border-top: 1px solid var(--rule);
+}
+
+.slider {
+    order: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.buttons {
+    order: 2;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 8px;
+}
+
+.slider-track {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+}
+
+.slider input[type="range"] {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    margin: 0;
+    accent-color: var(--navy);
+    cursor: pointer;
+}
+
+/* a small tick at the first year of each marker, under the slider's track;
+   only the ticks take a tap, the slider keeps the rest */
+.ticks {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 10px;
+    pointer-events: none;
+}
+
+.tick {
+    position: absolute;
+    bottom: 0;
+    width: 9px;
+    height: 10px;
+    margin-left: -4.5px;
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+.tick::before {
+    content: "";
+    position: absolute;
+    left: 4px;
+    top: 1px;
+    width: 1px;
+    height: 7px;
+    background: var(--muted);
+}
+
+/* the switch of the model after 2025 */
+.model-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 40px;
+    margin-left: 6px;
+    padding: 0 9px;
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    background: #ffffff;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.switch-track {
+    position: relative;
+    flex: none;
+    width: 30px;
+    height: 16px;
+    border-radius: 8px;
+    background: #b5b5b5;
+}
+
+.switch-knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #ffffff;
+}
+
+.model-switch[aria-checked="true"] .switch-track {
+    background: var(--navy);
+}
+
+.model-switch[aria-checked="true"] .switch-knob {
+    left: 16px;
+}
+
+.btn:disabled,
+.slider input:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.slider-end {
+    flex: none;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 46px;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    background: #ffffff;
+    color: var(--dark);
+    cursor: pointer;
+}
+
+.btn.play {
+    width: 64px;
+    background: var(--navy);
+    border-color: var(--navy);
+    color: #ffffff;
+}
+
+.btn svg {
+    fill: currentColor;
+}
+
+.btn:focus-visible,
+.lang:focus-visible,
+.model-switch:focus-visible,
+.info-close:focus-visible,
+.markers-line:focus-visible,
+.slider input:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------- over the map */
+
+.north {
+    position: absolute;
+    top: calc(var(--gmv-top) + 8px);
+    right: 8px;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.8);
+    pointer-events: none;
+}
+
+/* the small buttons beside the north arrow: the density view's first view, and
+   a picture of the view for the clipboard or a file */
+.tools {
+    position: absolute;
+    top: calc(var(--gmv-top) + 11px);
+    right: 56px;
+    max-width: calc(100% - var(--gmv-left) - 64px);
+    display: flex;
+    flex-wrap: wrap-reverse;
+    justify-content: flex-end;
+    gap: 5px;
+    pointer-events: none;
+}
+
+.tool {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 32px;
+    padding: 2px 8px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.9);
+    color: var(--dark);
+    font: inherit;
+    font-size: 11.5px;
+    line-height: 1.1;
+    white-space: nowrap;
+    cursor: pointer;
+    pointer-events: auto;
+}
+
+.tool svg {
+    flex: none;
+}
+
+/* the switch of the satellite image under the map: a tool with the small track of a switch */
+.sat-switch {
+    gap: 6px;
+}
+
+.sat-switch .switch-track {
+    width: 24px;
+    height: 13px;
+    border-radius: 7px;
+}
+
+.sat-switch .switch-knob {
+    top: 2px;
+    left: 2px;
+    width: 9px;
+    height: 9px;
+}
+
+.sat-switch[aria-checked="true"] .switch-track {
+    background: var(--navy);
+}
+
+.sat-switch[aria-checked="true"] .switch-knob {
+    left: 13px;
+}
+
+.tool:disabled {
+    color: #8a8a8a;
+    cursor: default;
+}
+
+.tool:not(:disabled):hover {
+    background: #ffffff;
+    border-color: #9a9a9a;
+}
+
+.tool:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: 2px;
+}
+
+/* ---- the markers: in a narrow window, one line of a fixed height under the
+   header (the most recent marker; a tap opens the list of all those shown) */
+
+.markers {
+    position: absolute;
+    top: var(--gmv-header-bottom);
+    left: 0;
+    right: 0;
+    box-sizing: border-box;
+    height: var(--markers-line);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--rule);
+    background: var(--panel);
+    font-size: 11.5px;
+}
+
+.markers-note {
+    flex: none;
+    color: var(--muted);
+    font-style: italic;
+}
+
+.markers.empty .markers-note {
+    visibility: hidden;
+}
+
+.markers-line {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.markers-line:disabled {
+    color: var(--ink);
+    cursor: default;
+}
+
+.markers-latest {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.marker-years {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.markers-more {
+    flex: none;
+    padding: 1px 7px;
+    border: 1px solid var(--rule);
+    border-radius: 9px;
+    background: #ffffff;
+    font-size: 10.5px;
+}
+
+.markers-list {
+    display: none;
+    list-style: none;
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 3;
+    padding: 5px 12px 7px;
+    border-bottom: 1px solid var(--rule);
+    background: #ffffff;
+}
+
+.markers-list li {
+    padding: 1px 0;
+}
+
+.markers.open .markers-list {
+    display: block;
+}
+
+/* ---- the panel of a selection: in a narrow window, above the legend */
+
+.info {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: var(--gmv-bottom);
+    z-index: 2;
+    /* a third of the window at most: the map stays in view above it; the rest scrolls */
+    max-height: 30%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 6px 12px 9px;
+    border-top: 1px solid var(--rule);
+    font-size: 12px;
+}
+
+.info-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.info-kind {
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+.info-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 30px;
+    margin-right: -7px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--dark);
+    cursor: pointer;
+}
+
+.info-title {
+    font-size: 17px;
+    font-weight: 650;
+}
+
+.info-part {
+    color: var(--muted);
+}
+
+.info-lead {
+    margin-top: 5px;
+    overflow-wrap: anywhere;
+}
+
+.info-rows {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 2px 10px;
+    margin-top: 6px;
+}
+
+.info-rows dt {
+    color: var(--muted);
+}
+
+.info-block,
+.info-closing {
+    margin-top: 7px;
+    padding-top: 6px;
+    border-top: 1px solid var(--rule);
+}
+
+.info-heading {
+    font-weight: 600;
+}
+
+.info-value {
+    font-size: 21px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+}
+
+.info-what,
+.info-note {
+    margin-top: 2px;
+    font-size: 11.5px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+.info-label {
+    color: var(--ink);
+}
+
+.info-fuel {
+    list-style: none;
+    margin-top: 4px;
+}
+
+.info-fuel li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.info-fuel-name {
+    flex: 1;
+}
+
+.info-fuel-value {
+    font-variant-numeric: tabular-nums;
+}
+
+.loading {
+    position: absolute;
+    left: calc((100% + var(--gmv-left)) / 2);
+    top: calc(var(--gmv-top) + (100% - var(--gmv-top) - var(--gmv-bottom)) / 2);
+    transform: translate(-50%, -50%);
+    padding: 6px 12px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--panel);
+    font-size: 13px;
+    max-width: 80%;
+    text-align: center;
+    pointer-events: none;
+}
+
+.perf {
+    position: absolute;
+    top: calc(var(--gmv-top) + 6px);
+    left: 6px;
+    right: 56px;
+    padding: 3px 6px;
+    border: 1px solid var(--rule);
+    background: rgba(255, 255, 255, 0.9);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 9px;
+    line-height: 1.3;
+    pointer-events: none;
+}
+
+.perf .alert {
+    color: #ffffff;
+    background: #c0392b;
+    font-weight: 700;
+}
+
+/* ---------------------------------------------------------------- the tabs */
+
+.tabs {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 6;
+    box-sizing: border-box;
+    display: flex;
+    height: calc(var(--tabs-h) + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    border-top: 1px solid var(--rule);
+    background: #ffffff;
+}
+
+.tab {
+    flex: 1;
+    min-width: 0;
+    padding: 0 6px;
+    border: 0;
+    border-top: 2px solid transparent;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.tab[aria-selected="true"] {
+    border-top-color: var(--navy);
+    color: var(--ink);
+    font-weight: 650;
+}
+
+.tab:focus-visible,
+.link:focus-visible,
+.chart-save:focus-visible,
+.choice-option:focus-visible,
+.chart-select:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: -2px;
+}
+
+/* a link inside a text: to the method view */
+.link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--navy);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+/* ---------------------------------------------------------------- the pages (Charts, Method) */
+
+.page {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    background: #ffffff;
+}
+
+.pagebar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 7px;
+    border-bottom: 1px solid var(--rule);
+}
+
+.pagebar h1 {
+    font-size: 15px;
+    font-weight: 650;
+}
+
+.page-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 12px 12px calc(var(--tabs-h) + env(safe-area-inset-bottom, 0px) + 18px);
+}
+
+.charts,
+.method {
+    max-width: 980px;
+    margin: 0 auto;
+}
+
+/* ---- a chart */
+
+.chart-card {
+    position: relative;
+    margin-bottom: 24px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--rule);
+}
+
+.chart-card h2 {
+    /* room for the button that saves the chart */
+    min-height: 32px;
+    padding-right: 128px;
+    font-size: 17px;
+    font-weight: 650;
+}
+
+/* in French the button's words are longer (« Enregistrer en PNG »): more room beside the title */
+.chart-card:lang(fr) h2 {
+    padding-right: 164px;
+}
+
+.chart-save {
+    position: absolute;
+    top: 0;
+    right: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 32px;
+    padding: 2px 9px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: #ffffff;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.chart-lead {
+    margin-top: 3px;
+    font-size: 12.5px;
+    color: #333333;
+}
+
+.chart-choices {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+    margin: 8px 0 4px;
+}
+
+.choice {
+    display: inline-flex;
+    flex-wrap: wrap;
+    overflow: hidden;
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+}
+
+.choice-option {
+    min-height: 32px;
+    padding: 3px 10px;
+    border: 0;
+    border-right: 1px solid var(--rule);
+    background: #ffffff;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.choice-option:last-child {
+    border-right: 0;
+}
+
+.choice-option[aria-pressed="true"] {
+    background: var(--navy);
+    color: #ffffff;
+}
+
+.check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    font-size: 12px;
+}
+
+.check input {
+    accent-color: var(--navy);
+}
+
+.chart-select {
+    min-height: 32px;
+    max-width: 100%;
+    font: inherit;
+    font-size: 12.5px;
+}
+
+.chart-area {
+    position: relative;
+}
+
+.chart-plot {
+    position: relative;
+    /* a finger moved across the chart reads it; moved up or down it scrolls the page */
+    touch-action: pan-y;
+    cursor: crosshair;
+}
+
+.chart-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    font-family: inherit;
+}
+
+/* the line of the year pointed at and its rings: over the drawing, which is
+   at the top of the chart's area, at the same size */
+.chart-over {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: auto;
+    pointer-events: none;
+}
+
+/* the read-out: in a narrow window, a block under the plot, its room kept */
+.chart-tip {
+    box-sizing: border-box;
+    min-height: 9.2em;
+    margin-top: 4px;
+    padding: 5px 8px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    font-size: 12px;
+}
+
+.tip-hint {
+    color: var(--muted);
+}
+
+.tip-year {
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+}
+
+.tip-row {
+    display: grid;
+    grid-template-columns: 13px 1fr auto;
+    column-gap: 7px;
+    align-items: baseline;
+}
+
+.tip-value {
+    text-align: right;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.tip-detail {
+    grid-column: 2 / 4;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.tip-note {
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.chart-legend {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 16px;
+    margin-top: 6px;
+    font-size: 12.5px;
+}
+
+.chart-legend li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.chart-styles {
+    list-style: none;
+    margin-top: 4px;
+    font-size: 12px;
+    color: #333333;
+}
+
+.chart-styles li {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: 2px;
+}
+
+.legend-sample {
+    flex: none;
+    display: inline-flex;
+    margin-top: 2px;
+}
+
+.chart-note,
+.chart-source {
+    margin-top: 5px;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+/* ---- the method view */
+
+.method {
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+.method p {
+    margin-top: 7px;
+}
+
+.method-intro {
+    color: var(--muted);
+}
+
+.method-section {
+    margin-top: 22px;
+    scroll-margin-top: 8px;
+}
+
+.method h2 {
+    padding-bottom: 3px;
+    border-bottom: 1px solid var(--rule);
+    font-size: 17px;
+    font-weight: 650;
+}
+
+.method h3 {
+    margin-top: 16px;
+    font-size: 14px;
+    font-weight: 650;
+}
+
+.method-fixed {
+    padding: 6px 10px;
+    border-left: 3px solid var(--navy);
+    background: #f6f6f6;
+}
+
+.method-table {
+    width: 100%;
+    margin-top: 9px;
+    border-collapse: collapse;
+    font-size: 12.5px;
+}
+
+.method-table caption {
+    padding-bottom: 3px;
+    color: var(--muted);
+    text-align: left;
+}
+
+.method-table th,
+.method-table td {
+    padding: 4px 10px 4px 0;
+    border-top: 1px solid var(--rule);
+    text-align: left;
+    vertical-align: top;
+    font-weight: 400;
+}
+
+.method-table thead th {
+    border-top: 0;
+    color: var(--muted);
+}
+
+.method-table tbody th {
+    font-weight: 600;
+}
+
+.method-table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.method-table .path {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+
+.method-list {
+    margin: 7px 0 0 18px;
+}
+
+.method-list li {
+    margin-top: 3px;
+}
+
+.method-classes {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    margin-top: 7px;
+}
+
+.method-classes li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.method-pages {
+    font-size: 12.5px;
+    color: var(--muted);
+}
+
+.method-pages a {
+    color: var(--navy);
+}
+
+.method-signature {
+    letter-spacing: 0.02em;
+}
+
+.method-version {
+    font-size: 12.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------- without WebGL 2: the plain map */
+
+.fallback {
+    position: absolute;
+    left: var(--gmv-left);
+    top: var(--gmv-top);
+    right: 0;
+    bottom: var(--gmv-bottom);
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    background: var(--outside);
+}
+
+.fallback-note {
+    flex: none;
+    align-self: center;
+    margin: 0 52px 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--panel);
+    font-size: 12px;
+    text-align: center;
+}
+
+.fallback-map {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    cursor: pointer;
+}
+
+.fallback-map svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+.fallback-over {
+    pointer-events: none;
+}
+
+.fb-muni {
+    fill: #eeeeee;
+    stroke: #a6a6a6;
+    stroke-width: 0.7px;
+    vector-effect: non-scaling-stroke;
+}
+
+.fb-water {
+    fill: #ffffff;
+    pointer-events: none;
+}
+
+.fb-outline {
+    fill: none;
+    stroke: #6a6a6a;
+    stroke-width: 1.3px;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+}
+
+.fb-marked {
+    fill: none;
+    stroke: #222222;
+    stroke-width: 2.25px;
+    vector-effect: non-scaling-stroke;
+}
+
+/* in a narrow window the panel of a selection lies over the bottom of the
+   map: the plain map, which cannot be moved, keeps clear of it */
+@media (max-width: 899.98px) {
+    /* the three tools of the map in one row on a phone 390 px wide */
+    .tools {
+        gap: 4px;
+        max-width: calc(100% - var(--gmv-left) - 60px);
+    }
+
+    .tool {
+        gap: 4px;
+        padding: 2px 6px;
+    }
+
+    .map-view:has(#gmv-panel) .fallback {
+        bottom: calc(var(--gmv-bottom) + 30%);
+    }
+
+    .fallback-note {
+        font-size: 11px;
+    }
+}
+
+/* no dots: nothing of the legend but the signature; no model after 2025 */
+.no-webgl .map,
+.no-webgl .model-switch,
+.no-webgl .legend-fixed,
+.no-webgl .legend-classes,
+.no-webgl .legend-fuel,
+.no-webgl .scale-row {
+    display: none;
+}
+
+/* ---------------------------------------------------------------- wide windows */
+
+/* the read-out beside the year pointed at */
+@media (min-width: 700px) {
+    .chart-tip {
+        position: absolute;
+        top: 30px;
+        z-index: 2;
+        display: none;
+        min-height: 0;
+        max-width: 340px;
+        margin-top: 0;
+        background: rgba(255, 255, 255, 0.96);
+        pointer-events: none;
+    }
+
+    .chart-tip.shown {
+        display: block;
+    }
+}
+
+@media (min-width: 900px) {
+    :root {
+        --tabs-h: 40px;
+    }
+
+    .tool {
+        min-height: 28px;
+        font-size: 12px;
+    }
+
+    .tools {
+        top: calc(var(--gmv-top) + 14px);
+    }
+
+    /* the tabs: at the top of the left column */
+    .tabs {
+        top: 0;
+        right: auto;
+        bottom: auto;
+        width: var(--side);
+        height: var(--tabs-h);
+        padding-bottom: 0;
+        border-top: 0;
+        border-right: 1px solid var(--rule);
+        border-bottom: 1px solid var(--rule);
+    }
+
+    .tab {
+        border-top: 0;
+        border-bottom: 2px solid transparent;
+    }
+
+    .tab[aria-selected="true"] {
+        border-bottom-color: var(--navy);
+    }
+
+    .bottom {
+        bottom: 0;
+    }
+
+    .pagebar {
+        box-sizing: border-box;
+        height: var(--tabs-h);
+        padding: 0 16px 0 calc(var(--side) + 18px);
+    }
+
+    .page-body {
+        padding: 18px 24px 36px;
+    }
+
+    .header {
+        top: var(--tabs-h);
+        right: auto;
+        width: var(--side);
+        padding: 12px 14px 10px;
+        border-right: 1px solid var(--rule);
+    }
+
+    .header h1 {
+        font-size: 15px;
+    }
+
+    /* the markers: a small panel at the top right, under the north arrow,
+       lying over the map (nothing moves when markers come and go) */
+    .markers {
+        top: calc(var(--gmv-top) + 56px);
+        left: auto;
+        right: 8px;
+        width: 232px;
+        height: auto;
+        display: block;
+        padding: 6px 9px 7px;
+        border: 1px solid var(--rule);
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.9);
+        font-size: 12px;
+        pointer-events: none;
+    }
+
+    .markers.empty {
+        display: none;
+    }
+
+    .markers-line {
+        display: none;
+    }
+
+    .markers-list,
+    .markers.open .markers-list {
+        display: block;
+        position: static;
+        padding: 0;
+        border: 0;
+        background: none;
+    }
+
+    .markers-list li {
+        padding: 2px 0 0;
+    }
+
+    /* the panel of a selection: in the left column, between the header and the legend */
+    .info {
+        top: var(--gmv-header-bottom);
+        right: auto;
+        bottom: auto;
+        width: var(--side);
+        box-sizing: border-box;
+        /* the legend's height changes by a line with the length of the scale bar: keep clear of it */
+        max-height: calc(var(--gmv-legend-top) - var(--gmv-header-bottom) - 20px);
+        padding: 8px 14px 11px;
+        border-top: 0;
+        border-right: 1px solid var(--rule);
+        border-bottom: 1px solid var(--rule);
+        font-size: 12.5px;
+    }
+
+    .model-switch {
+        margin-left: 10px;
+    }
+
+    .perf {
+        left: auto;
+        max-width: min(600px, calc(100% - var(--gmv-left) - 72px));
+        padding: 5px 8px;
+        font-size: 10.5px;
+        line-height: 1.35;
+    }
+
+    .year-row {
+        display: block;
+        margin-top: 8px;
+    }
+
+    .year,
+    .count {
+        font-size: 26px;
+    }
+
+    .count-label {
+        text-align: left;
+    }
+
+    .status {
+        margin-top: 6px;
+        font-size: 12.5px;
+        min-height: 5.2em;
+    }
+
+    .bottom {
+        flex-direction: row;
+        align-items: flex-end;
+    }
+
+    .legend {
+        flex: none;
+        width: var(--side);
+        padding: 9px 14px 8px;
+        border-right: 1px solid var(--rule);
+        font-size: 12px;
+    }
+
+    .legend-classes {
+        flex-direction: column;
+        min-height: 4em;
+    }
+
+    .legend-fuel {
+        min-height: 4em;
+    }
+
+    .controls {
+        flex: 1;
+        flex-direction: row;
+        align-items: center;
+        gap: 14px;
+        padding: 6px 14px;
+    }
+
+    .buttons {
+        order: 1;
+        gap: 8px;
+    }
+
+    .slider {
+        order: 2;
+        flex: 1;
+    }
+}

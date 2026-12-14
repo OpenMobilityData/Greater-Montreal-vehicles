@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- Everything comes from the page's own origin: no font, no tile, no script from elsewhere. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'" />
+    <!-- English here; the application writes the title and the description again in the language shown -->
+    <meta name="description" content="One dot for each registered motor vehicle in the 82 municipalities of the Communauté métropolitaine de Montréal, year by year, 1899–2025." />
+    <!-- The one address of the page. The language is chosen in the part of the address after « # »
+         (lang=en, lang=fr), which a server and a search engine do not see: there is no address of its
+         own for each language, so no hreflang alternate is declared. -->
+    <link rel="canonical" href="https://autos.openmobilitydata.ca/" />
+    <!-- The preview of a link to the page shared on a social network (the picture: scripts/make_preview.py) -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://autos.openmobilitydata.ca/" />
+    <meta property="og:title" content="Cars in Greater Montréal, 1899–2025" />
+    <meta property="og:description" content="One dot for each registered motor vehicle in the 82 municipalities of the Communauté métropolitaine de Montréal, year by year, 1899–2025." />
+    <meta property="og:image" content="https://autos.openmobilitydata.ca/preview.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:locale" content="en_CA" />
+    <meta property="og:locale:alternate" content="fr_CA" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Cars in Greater Montréal, 1899–2025" />
+    <meta name="twitter:description" content="One dot for each registered motor vehicle in the 82 municipalities of the Communauté métropolitaine de Montréal, year by year, 1899–2025." />
+    <meta name="twitter:image" content="https://autos.openmobilitydata.ca/preview.png" />
+    <meta name="theme-color" content="#ffffff" />
+    <!-- The page has one theme, a light one: the browser and the extensions that darken pages are told so.
+         (The second line is the opt-out the Dark Reader extension documents.) -->
+    <meta name="color-scheme" content="only light" />
+    <meta name="darkreader-lock" />
+    <title>Cars in Greater Montréal, 1899–2025</title>
+    <!-- the icon (scripts/make_icons.py); the three files are copied to the root of the build -->
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
+    
+    
+    
+    <link rel="stylesheet" href="/style-e02534627fc3a368.css" integrity="sha384-eOUc4lEO0jJgFyio4fy1tsPN31hs6Mv/YM+9o3Iy0vPz8jusKfEKwG+UsTcao/7R"/>
+    
+    <!-- the address of the published site, for GitHub Pages: copied to the root of the build -->
+    
+    <!-- wasm-opt must be told the WebAssembly features the Rust compiler uses by default -->
+    
+<script type="module">
+import init, * as bindings from '/greater-montreal-vehicles-a7d2df77a0beaf06.js';
+
+const wasm = await init({ module_or_path: '/greater-montreal-vehicles-ad291609be2dc6d5_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+<link rel="modulepreload" href="/greater-montreal-vehicles-a7d2df77a0beaf06.js" crossorigin="anonymous" integrity="sha384-eu36T+QdtKcM3qe9kN7I29sPZr1NgnfJvcZ//YgUqIcMDvNYN0e1n76DH7dFL4aX"><link rel="preload" href="/greater-montreal-vehicles-ad291609be2dc6d5_bg.wasm" crossorigin="anonymous" integrity="sha384-rAKCgTdEgnRW/TDg3+MPtZLS90gi4gNsc//TpIuMNNK5/Jm72ZxPvWsnwVl6j7ob" as="fetch" type="application/wasm"></head>
+<body>
+    <noscript>
+        <p lang="en">This page draws a map with JavaScript and WebGL 2. Method page: <a href="https://github.com/OpenMobilityData/Quebec-vehicle-registrations/tree/main/video-cars-in-greater-montreal-1899-2025">Cars in Greater Montréal, 1899–2025</a></p>
+        <p lang="fr">Cette page dessine une carte avec JavaScript et WebGL 2. Page de méthode (en anglais)&#8239;: <a href="https://github.com/OpenMobilityData/Quebec-vehicle-registrations/tree/main/video-cars-in-greater-montreal-1899-2025">L’automobile dans le Grand Montréal, 1899–2025</a></p>
+    </noscript>
+</body>
+</html>
