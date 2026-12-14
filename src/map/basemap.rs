@@ -608,6 +608,26 @@ impl Basemap {
         self.fill_level(gl, &self.program, level, centre, Placing::Flat(k), LAND, WATER);
     }
 
+    /// The two halves of `draw_fills`, for the map of dots with the satellite
+    /// image under it and the app's own water kept over the image: the land
+    /// of the 82 first, then (the image drawn meanwhile) the water.
+    pub fn draw_land(&self, gl: &Gl, scale: f64, centre: [f32; 2], k: [f32; 2]) {
+        let Some(level) = self.level(scale) else {
+            return;
+        };
+        self.fill_land(gl, &self.program, level, centre, Placing::Flat(k), LAND);
+    }
+
+    pub fn draw_water(&self, gl: &Gl, scale: f64, centre: [f32; 2], k: [f32; 2]) {
+        let Some(level) = self.level(scale) else {
+            return;
+        };
+        gl.use_program(Some(&self.program.program));
+        gl.uniform2f(self.program.u_centre.as_ref(), centre[0], centre[1]);
+        gl.uniform2f(self.program.u_k.as_ref(), k[0], k[1]);
+        self.fill_water(gl, &self.program, level, Placing::Flat(k), WATER);
+    }
+
     /// Make the turned form of the fills' program, if it is not made yet.
     pub fn ensure_turned(&mut self, gl: &Gl) -> Result<(), String> {
         if self.turned.is_none() {
@@ -627,6 +647,12 @@ impl Basemap {
     }
 
     fn fill_level(&self, gl: &Gl, p: &FillProgram, level: &Level, centre: [f32; 2], placing: Placing, land: [f32; 3], water: [f32; 3]) {
+        self.fill_land(gl, p, level, centre, placing, land);
+        self.fill_water(gl, p, level, placing, water);
+    }
+
+    /// The land of the 82. Leaves the program in use, placed for the frame.
+    fn fill_land(&self, gl: &Gl, p: &FillProgram, level: &Level, centre: [f32; 2], placing: Placing, land: [f32; 3]) {
         gl.use_program(Some(&p.program));
         gl.uniform2f(p.u_centre.as_ref(), centre[0], centre[1]);
         match placing {
@@ -635,7 +661,10 @@ impl Basemap {
         }
         gl.uniform3f(p.u_colour.as_ref(), land[0], land[1], land[2]);
         level.land.draw(gl);
+    }
 
+    /// The water, through the stencil. The program must be in use and placed for the frame.
+    fn fill_water(&self, gl: &Gl, p: &FillProgram, level: &Level, placing: Placing, water: [f32; 3]) {
         gl.enable(Gl::STENCIL_TEST);
         gl.stencil_mask(1);
         gl.color_mask(false, false, false, false);

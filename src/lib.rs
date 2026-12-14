@@ -24,6 +24,9 @@
 //! On zooming in, the Map tab shows the main roads and, on a canvas of their
 //! own, road and place names (`map/roads.rs`, `map/labels.rs`).
 //!
+//! A satellite image can be switched on under the map of dots
+//! (`map/underlay.rs`): off by default, and nothing of it is fetched before.
+//!
 //! Kept for a later phase: the French interface (`i18n.rs`, the table `FR`).
 
 pub mod charts;
@@ -149,6 +152,9 @@ fn load_map(state: AppState) {
             Err(e) => log_error("autoroutes", &e),
         }
     });
+
+    // the satellite image, if the address switched it on (nothing of it is fetched otherwise)
+    map.ensure_underlay();
 
     state.dots.set(DotsStatus::Loading);
     spawn_local(async move {
@@ -294,10 +300,18 @@ pub fn App() -> impl IntoView {
         density_levels: RwSignal::new(0),
         angles: RwSignal::new(fragment.view.unwrap_or((map::oblique::FIRST_AZIMUTH_DEG, map::oblique::FIRST_ELEVATION_DEG))),
         first_view: RwSignal::new(true),
+        satellite: RwSignal::new(fragment.sat),
+        sat_credit: RwSignal::new(None),
     };
     let show_perf = params.fps || params.test.is_some();
     let seed = params.seed.unwrap_or_else(fresh_seed);
     let map = MapHandle::new(signals, params.fps, params.test, &fragment, seed);
+    if params.sat_water_image {
+        map.set_underlay_water(map::gl::Water::Image);
+    }
+    if let Some(fade) = params.sat_fade {
+        map.set_underlay_fade(fade);
+    }
     let state = AppState {
         lang,
         year: signals.year,
@@ -319,6 +333,8 @@ pub fn App() -> impl IntoView {
         density_levels: signals.density_levels,
         angles: signals.angles,
         first_view: signals.first_view,
+        satellite: signals.satellite,
+        sat_credit: signals.sat_credit,
         method_section: RwSignal::new(None),
         plain_map: RwSignal::new(None),
         narrow: RwSignal::new(window_is_narrow()),

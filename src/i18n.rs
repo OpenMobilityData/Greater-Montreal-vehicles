@@ -236,6 +236,10 @@ pub struct T {
     /// The name of the line of credits on the map, for screen readers.
     pub credits_label: &'static str,
 
+    // The satellite image under the map of dots (off by default)
+    /// The switch, beside the picture buttons.
+    pub satellite_switch: &'static str,
+
     /// The method view (PROPOSED texts).
     pub m: M,
 }
@@ -312,7 +316,7 @@ pub struct M {
     pub col_source: &'static str,
     pub col_terms: &'static str,
     /// (the source, its licence or terms)
-    pub sources: [(&'static str, &'static str); 7],
+    pub sources: [(&'static str, &'static str); 8],
     pub tables_h: &'static str,
     /// After the file's own sentence on its paths.
     pub tables_own: &'static str,
@@ -329,7 +333,7 @@ pub struct M {
     pub fig_markers: &'static str,
 
     pub limits_h: &'static str,
-    pub limits: [&'static str; 13],
+    pub limits: [&'static str; 14],
 
     pub sign_h: &'static str,
 }
@@ -433,6 +437,7 @@ pub const EN: T = T {
     image_not_copied: "Not copied",
     first_view: "First view",
     credits_label: "Credits of the roads and of the names",
+    satellite_switch: "Satellite image",
     m: EN_M,
 };
 
@@ -529,6 +534,8 @@ pub const EN_M: M = M {
         ("Québec’s and Montréal’s property assessment rolls, for the model of the dots", "CC BY 4.0"),
         ("OpenStreetMap: water and autoroute lines", "ODbL; map data © OpenStreetMap contributors"),
         ("Municipal outlines", "Adapted from Statistics Canada, 2021 Census – Boundary files (census subdivisions), 2021. This does not constitute an endorsement by Statistics Canada of this product."),
+        // PROPOSED text (the seventh review copy); a native test compares it with the underlay's own file
+        ("Satellite image under the map, when it is switched on: Copernicus Sentinel-2, images of June 3, 2026, lightened", "Legal Notice on the use of Copernicus Sentinel Data and Service Information. Contains modified Copernicus Sentinel data 2026"),
     ],
     tables_h: "The public tables behind the figures",
     tables_own: "The tables of the autoroutes and of the markers are inside this application’s repository.",
@@ -551,6 +558,8 @@ pub const EN_M: M = M {
         "On the island the dots are shared among the 16 municipalities by postal area and dwellings, not by municipality, so a municipality’s dots can differ from its count.",
         "The household model predicts registered automobiles, not vehicles in use. The close views show a density of dots, never a count of parked cars.",
         "Where a postal area has more registered vehicles than its households account for, the excess is placed inside the outlines of that area’s non-residential buildings: in Old Montréal this puts dots on a pier of the Old Port.",
+        // PROPOSED text (the seventh review copy)
+        "The satellite image that can be switched on under the map is of one day, June 3, 2026: under the dots of any year it shows the ground of that day.",
         "The files give no geography of fuel within a municipality: which dot carries a class is random.",
         "2011–2016 are inferred, up to six years before the inference’s reference years (tested to three).",
         "2023–2025: the municipal split is inferred and adjusted to the published regional counts.",

@@ -1,0 +1,575 @@
+//! The optional satellite image under the map of dots (`static/data/underlay/`,
+//! `prep/FORMAT.md` section 6): off by default, and nothing of it is fetched
+//! until the reader switches it on.
+//!
+//! One image at 40 m a pixel covers the 82 and 5 km around them; from
+//! `TILES_BELOW` metres a pixel and closer the tiles of 512 pixels at 20 m
+//! that the view shows are fetched, when the camera rests, and drawn over it.
+//! The files hold the image already lightened toward white: the shader only
+//! places it, feathers it at the edge of its rectangle and fades it out
+//! between `FADE_FULL_AT` and `FADE_OUT_AT` metres a pixel (closer than that
+//! an image at 20 m a pixel is a blur). It is drawn over the ground's fills and under the
+//! lines, the roads, the autoroutes and the dots; where there is no image the
+//! ground keeps its own colours.
+//!
+//! The first part of this file has no web dependency (what the file says,
+//! which tiles a view shows, the fade): it is tested natively.
+
+use serde::Deserialize;
+use web_sys::{HtmlImageElement, WebGlProgram, WebGlTexture, WebGlUniformLocation, WebGlVertexArrayObject};
+
+use super::camera::{from_world, to_world, Bounds};
+use super::gl::{self, Gl};
+
+/// The folder of the underlay's files, from the page.
+pub const DIR: &str = "data/underlay/";
+/// Its description: fetched first, when the underlay is switched on.
+pub const META: &str = "data/underlay/underlay.json";
+
+/// The 20 m tiles are fetched and drawn from this many metres a CSS pixel and closer.
+pub const TILES_BELOW: f64 = 30.0;
+/// The underlay is drawn in full at this scale and wider…
+pub const FADE_FULL_AT: f64 = 5.0;
+/// …and not at all at this scale and closer (a 20 m image shown at 3 m a
+/// pixel is a blur of patches: seen on stills).
+pub const FADE_OUT_AT: f64 = 3.5;
+/// The image fades into the ground's own colours over this many metres
+/// inside the edge of its rectangle.
+pub const FEATHER_M: f64 = 2500.0;
+/// At least this many tiles are kept on the graphics card (more when a view shows more).
+pub const TILE_CACHE: usize = 48;
+
+/// The opacity of the underlay at a scale (metres a CSS pixel): 1 at
+/// `FADE_FULL_AT` and wider, 0 at `FADE_OUT_AT` and closer, smooth between.
+pub fn fade(scale: f64) -> f64 {
+    FADE.at(scale)
+}
+
+/// Whether the 20 m tiles are wanted at a scale: inside their range, and
+/// while the underlay shows at all.
+pub fn tiles_wanted(scale: f64) -> bool {
+    FADE.tiles_wanted(scale)
+}
+
+/// The two scales of the fade. The app's own are `FADE`; the address can give
+/// others for comparing (`?satfade=OUT,FULL`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fade {
+    /// No underlay at this scale and closer.
+    pub out_at: f64,
+    /// The whole underlay at this scale and wider.
+    pub full_at: f64,
+}
+
+pub const FADE: Fade = Fade { out_at: FADE_OUT_AT, full_at: FADE_FULL_AT };
+
+impl Fade {
+    /// Two scales from the address, if they make a fade (0 < out < full, below the tiles' scale).
+    pub fn parse(text: &str) -> Option<Fade> {
+        let (a, b) = text.split_once(',')?;
+        let (out_at, full_at) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
+        (out_at > 0.0 && full_at > out_at && full_at < TILES_BELOW).then_some(Fade { out_at, full_at })
+    }
+
+    pub fn at(&self, scale: f64) -> f64 {
+        let t = ((scale - self.out_at) / (self.full_at - self.out_at)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    pub fn tiles_wanted(&self, scale: f64) -> bool {
+        scale <= TILES_BELOW && scale > self.out_at
+    }
+}
+
+/// `underlay.json`, as far as the app reads it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Meta {
+    pub format: String,
+    /// The line that must be shown with the image.
+    pub credit: String,
+    /// The name of the terms the image is used under.
+    pub terms: String,
+    /// The day of the image, `YYYY-MM-DD`.
+    pub date: String,
+    pub scenes: Vec<String>,
+    /// West, south, east, north, in metres of EPSG:32188.
+    pub rectangle: [f64; 4],
+    pub lightening: f64,
+    pub u40: Wide,
+    pub t20: Tiles,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Wide {
+    pub file: String,
+    pub metres_per_pixel: f64,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Tiles {
+    /// The tiles' names, with `{col}` and `{row}`.
+    pub name: String,
+    pub metres_per_pixel: f64,
+    pub tile_pixels: u32,
+    pub columns: u32,
+    pub rows: u32,
+    /// The tiles that exist: column, row, width and height in pixels.
+    pub tiles: Vec<[u32; 4]>,
+}
+
+impl Meta {
+    /// The size of the rectangle, in metres.
+    pub fn size(&self) -> (f64, f64) {
+        (self.rectangle[2] - self.rectangle[0], self.rectangle[3] - self.rectangle[1])
+    }
+
+    /// The side of a full tile, in metres.
+    fn tile_m(&self) -> f64 {
+        self.t20.tile_pixels as f64 * self.t20.metres_per_pixel
+    }
+
+    /// The address of a tile, from the page.
+    pub fn tile_path(&self, col: u32, row: u32) -> String {
+        format!("{DIR}{}", self.t20.name.replace("{col}", &col.to_string()).replace("{row}", &row.to_string()))
+    }
+
+    pub fn wide_path(&self) -> String {
+        format!("{DIR}{}", self.u40.file)
+    }
+
+    /// A tile's place in map coordinates: its north-west corner, and its
+    /// width and height in metres. `None` if the file lists no such tile.
+    pub fn tile_place(&self, col: u32, row: u32) -> Option<Place> {
+        let t = self.t20.tiles.iter().find(|t| t[0] == col && t[1] == row)?;
+        let m = self.t20.metres_per_pixel;
+        Some(Place { west: self.rectangle[0] + col as f64 * self.tile_m(), north: self.rectangle[3] - row as f64 * self.tile_m(), width: t[2] as f64 * m, height: t[3] as f64 * m })
+    }
+
+    /// The whole rectangle as a place.
+    pub fn whole(&self) -> Place {
+        let (w, h) = self.size();
+        Place { west: self.rectangle[0], north: self.rectangle[3], width: w, height: h }
+    }
+
+    /// The tiles a view shows (the view: a rectangle in world coordinates,
+    /// that is, of the turned map), by column and row, in the file's order.
+    /// A tile is in the list when its rectangle and the view's overlap.
+    pub fn visible_tiles(&self, view: &Bounds) -> Vec<(u32, u32)> {
+        // the view's corners on the map (north up): the range of columns and rows they span
+        let corners = [from_world(view.x0, view.y0), from_world(view.x1, view.y0), from_world(view.x1, view.y1), from_world(view.x0, view.y1)];
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for (x, y) in corners {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+        let side = self.tile_m();
+        let col = |x: f64| ((x - self.rectangle[0]) / side).floor();
+        let row = |y: f64| ((self.rectangle[3] - y) / side).floor();
+        let (c0, c1) = (col(x0).max(0.0), col(x1).min(self.t20.columns as f64 - 1.0));
+        let (r0, r1) = (row(y1).max(0.0), row(y0).min(self.t20.rows as f64 - 1.0));
+        if c1 < c0 || r1 < r0 {
+            return Vec::new();
+        }
+        let (c0, c1, r0, r1) = (c0 as u32, c1 as u32, r0 as u32, r1 as u32);
+        self.t20
+            .tiles
+            .iter()
+            .filter(|t| t[0] >= c0 && t[0] <= c1 && t[1] >= r0 && t[1] <= r1)
+            .filter(|t| {
+                // on the turned map the tile is a turned rectangle: it overlaps the view only if its own
+                // box there does (with the columns and rows above, the two rectangles' four axes are tried)
+                let Some(place) = self.tile_place(t[0], t[1]) else {
+                    return false;
+                };
+                let mut b = Bounds::EMPTY;
+                for (x, y) in place.corners() {
+                    let (wx, wy) = to_world(x, y);
+                    b.add(wx, wy);
+                }
+                b.x1 > view.x0 && b.x0 < view.x1 && b.y1 > view.y0 && b.y0 < view.y1
+            })
+            .map(|t| (t[0], t[1]))
+            .collect()
+    }
+}
+
+/// A rectangle of the map, north up: its north-west corner and its size, in metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    pub west: f64,
+    pub north: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Place {
+    /// The four corners in map coordinates.
+    pub fn corners(&self) -> [(f64, f64); 4] {
+        [(self.west, self.north), (self.west + self.width, self.north), (self.west + self.width, self.north - self.height), (self.west, self.north - self.height)]
+    }
+}
+
+// ---------------------------------------------------------------- on the graphics card
+
+const VERTEX: &str = r#"#version 300 es
+layout(location = 0) in vec2 a_pos;
+uniform vec2 u_centre;
+uniform vec2 u_k;
+// the image's north-west corner in world coordinates, and its two sides (to the east, to the south)
+uniform vec2 u_origin;
+uniform vec2 u_east;
+uniform vec2 u_south;
+// where the image lies in the whole rectangle: metres from its west and north edges, and its size
+uniform vec4 u_within;
+out vec2 v_uv;
+out vec2 v_m;
+void main() {
+    vec2 p = u_origin + a_pos.x * u_east + a_pos.y * u_south;
+    v_uv = a_pos;
+    v_m = u_within.xy + a_pos * u_within.zw;
+    gl_Position = vec4((p - u_centre) * u_k, 0.0, 1.0);
+}
+"#;
+
+const FRAGMENT: &str = r#"#version 300 es
+precision highp float;
+uniform sampler2D u_image;
+// the size of the whole rectangle in metres, the width of the feather, the opacity
+uniform vec2 u_whole;
+uniform float u_feather;
+uniform float u_alpha;
+in vec2 v_uv;
+in vec2 v_m;
+out vec4 o_colour;
+void main() {
+    // metres to the nearest edge of the whole rectangle
+    float d = min(min(v_m.x, u_whole.x - v_m.x), min(v_m.y, u_whole.y - v_m.y));
+    float f = clamp(d / u_feather, 0.0, 1.0);
+    o_colour = vec4(texture(u_image, v_uv).rgb, u_alpha * f * f * (3.0 - 2.0 * f));
+}
+"#;
+
+struct Tile {
+    key: (u32, u32),
+    texture: WebGlTexture,
+    /// The last frame of the underlay that drew it.
+    used: u64,
+}
+
+/// What a frame of the underlay drew, for the measuring overlay and the test drivers.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct UnderlayStats {
+    /// The 40 m image was drawn.
+    pub wide: bool,
+    pub tiles: u32,
+    /// The tiles of the view that are not on the graphics card yet.
+    pub missing: u32,
+    pub alpha: f32,
+}
+
+pub struct UnderlayLayer {
+    pub meta: Meta,
+    program: WebGlProgram,
+    vao: WebGlVertexArrayObject,
+    u_centre: Option<WebGlUniformLocation>,
+    u_k: Option<WebGlUniformLocation>,
+    u_origin: Option<WebGlUniformLocation>,
+    u_east: Option<WebGlUniformLocation>,
+    u_south: Option<WebGlUniformLocation>,
+    u_within: Option<WebGlUniformLocation>,
+    u_whole: Option<WebGlUniformLocation>,
+    u_feather: Option<WebGlUniformLocation>,
+    u_alpha: Option<WebGlUniformLocation>,
+    u_image: Option<WebGlUniformLocation>,
+    wide: Option<WebGlTexture>,
+    /// The tiles on the graphics card: a few dozen at most, looked up in order.
+    tiles: Vec<Tile>,
+    frame: u64,
+    /// The scales of the fade (the app's own, unless the address gave others).
+    pub fade: Fade,
+}
+
+impl UnderlayLayer {
+    pub fn new(gl: &Gl, meta: Meta) -> Result<Self, String> {
+        let program = gl::program(gl, VERTEX, FRAGMENT)?;
+        let vao = gl.create_vertex_array().ok_or("cannot create a vertex array")?;
+        gl.bind_vertex_array(Some(&vao));
+        let corners: [f32; 12] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0];
+        gl::static_buffer(gl, Gl::ARRAY_BUFFER, gl::bytes_of(&corners))?;
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_with_i32(0, 2, Gl::FLOAT, false, 8, 0);
+        gl.bind_vertex_array(None);
+        let u = |name: &str| gl::uniform(gl, &program, name);
+        Ok(UnderlayLayer {
+            u_centre: u("u_centre"),
+            u_k: u("u_k"),
+            u_origin: u("u_origin"),
+            u_east: u("u_east"),
+            u_south: u("u_south"),
+            u_within: u("u_within"),
+            u_whole: u("u_whole"),
+            u_feather: u("u_feather"),
+            u_alpha: u("u_alpha"),
+            u_image: u("u_image"),
+            program,
+            vao,
+            meta,
+            wide: None,
+            tiles: Vec::new(),
+            frame: 0,
+            fade: FADE,
+        })
+    }
+
+    /// A decoded image as a texture. `mipmaps`: for the 40 m image, which
+    /// the wide views show smaller than it is.
+    fn texture(gl: &Gl, image: &HtmlImageElement, mipmaps: bool) -> Result<WebGlTexture, String> {
+        let texture = gl.create_texture().ok_or("cannot create a texture")?;
+        gl.active_texture(Gl::TEXTURE0);
+        gl.bind_texture(Gl::TEXTURE_2D, Some(&texture));
+        gl.pixel_storei(Gl::UNPACK_FLIP_Y_WEBGL, 0);
+        gl.tex_image_2d_with_u32_and_u32_and_html_image_element(Gl::TEXTURE_2D, 0, Gl::RGB8 as i32, Gl::RGB, Gl::UNSIGNED_BYTE, image)
+            .map_err(|_| "the image could not be handed to the graphics card".to_string())?;
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_S, Gl::CLAMP_TO_EDGE as i32);
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_T, Gl::CLAMP_TO_EDGE as i32);
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MAG_FILTER, Gl::LINEAR as i32);
+        if mipmaps {
+            gl.generate_mipmap(Gl::TEXTURE_2D);
+            gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MIN_FILTER, Gl::LINEAR_MIPMAP_LINEAR as i32);
+        } else {
+            gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MIN_FILTER, Gl::LINEAR as i32);
+        }
+        gl.bind_texture(Gl::TEXTURE_2D, None);
+        Ok(texture)
+    }
+
+    pub fn set_wide(&mut self, gl: &Gl, image: &HtmlImageElement) -> Result<(), String> {
+        let texture = Self::texture(gl, image, true)?;
+        if let Some(old) = self.wide.replace(texture) {
+            gl.delete_texture(Some(&old));
+        }
+        Ok(())
+    }
+
+    pub fn has_wide(&self) -> bool {
+        self.wide.is_some()
+    }
+
+    pub fn has_tile(&self, col: u32, row: u32) -> bool {
+        self.tiles.iter().any(|t| t.key == (col, row))
+    }
+
+    pub fn tiles_loaded(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// Put a tile on the graphics card; the tiles drawn longest ago go when
+    /// more than the cache holds are there (never one of `keep`, the tiles
+    /// of the view as it is).
+    pub fn set_tile(&mut self, gl: &Gl, col: u32, row: u32, image: &HtmlImageElement, keep: &[(u32, u32)]) -> Result<(), String> {
+        let texture = Self::texture(gl, image, false)?;
+        if let Some(i) = self.tiles.iter().position(|t| t.key == (col, row)) {
+            gl.delete_texture(Some(&self.tiles.swap_remove(i).texture));
+        }
+        self.tiles.push(Tile { key: (col, row), texture, used: self.frame });
+        let room = TILE_CACHE.max(keep.len() + 8);
+        while self.tiles.len() > room {
+            let oldest = self.tiles.iter().enumerate().filter(|(_, t)| t.key != (col, row) && !keep.contains(&t.key)).min_by_key(|(_, t)| t.used).map(|(i, _)| i);
+            let Some(i) = oldest else {
+                break;
+            };
+            gl.delete_texture(Some(&self.tiles.swap_remove(i).texture));
+        }
+        Ok(())
+    }
+
+    fn quad(&self, gl: &Gl, place: &Place, texture: &WebGlTexture) {
+        let (ox, oy) = to_world(place.west, place.north);
+        let (ex, ey) = to_world(place.west + place.width, place.north);
+        let (sx, sy) = to_world(place.west, place.north - place.height);
+        gl.uniform2f(self.u_origin.as_ref(), ox as f32, oy as f32);
+        gl.uniform2f(self.u_east.as_ref(), (ex - ox) as f32, (ey - oy) as f32);
+        gl.uniform2f(self.u_south.as_ref(), (sx - ox) as f32, (sy - oy) as f32);
+        gl.uniform4f(self.u_within.as_ref(), (place.west - self.meta.rectangle[0]) as f32, (self.meta.rectangle[3] - place.north) as f32, place.width as f32, place.height as f32);
+        gl.bind_texture(Gl::TEXTURE_2D, Some(texture));
+        gl.draw_arrays(Gl::TRIANGLES, 0, 6);
+    }
+
+    /// Draw the underlay for a view (a rectangle in world coordinates) at a
+    /// scale: the 20 m tiles of the view that are on the graphics card, over
+    /// the 40 m image where one of them is not there yet. Blending must be on.
+    pub fn draw(&mut self, gl: &Gl, centre: [f32; 2], k: [f32; 2], view: &Bounds, scale: f64) -> UnderlayStats {
+        let alpha = self.fade.at(scale) as f32;
+        let mut stats = UnderlayStats { alpha, ..UnderlayStats::default() };
+        let Some(wide) = &self.wide else {
+            return stats;
+        };
+        if alpha <= 0.0 {
+            return stats;
+        }
+        self.frame += 1;
+        let visible = if self.fade.tiles_wanted(scale) { self.meta.visible_tiles(view) } else { Vec::new() };
+        stats.missing = visible.iter().filter(|k| !self.has_tile(k.0, k.1)).count() as u32;
+        gl.use_program(Some(&self.program));
+        gl.bind_vertex_array(Some(&self.vao));
+        gl.active_texture(Gl::TEXTURE0);
+        gl.uniform1i(self.u_image.as_ref(), 0);
+        gl.uniform2f(self.u_centre.as_ref(), centre[0], centre[1]);
+        gl.uniform2f(self.u_k.as_ref(), k[0], k[1]);
+        let (w, h) = self.meta.size();
+        gl.uniform2f(self.u_whole.as_ref(), w as f32, h as f32);
+        gl.uniform1f(self.u_feather.as_ref(), FEATHER_M as f32);
+        gl.uniform1f(self.u_alpha.as_ref(), alpha);
+        // the 40 m image, unless the tiles of the view hide all of it
+        if visible.is_empty() || stats.missing > 0 {
+            self.quad(gl, &self.meta.whole(), wide);
+            stats.wide = true;
+        }
+        let frame = self.frame;
+        for i in 0..self.tiles.len() {
+            if !visible.contains(&self.tiles[i].key) {
+                continue;
+            }
+            self.tiles[i].used = frame;
+            let tile = &self.tiles[i];
+            if let Some(place) = self.meta.tile_place(tile.key.0, tile.key.1) {
+                self.quad(gl, &place, &tile.texture);
+                stats.tiles += 1;
+            }
+        }
+        gl.bind_texture(Gl::TEXTURE_2D, None);
+        stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::camera::{Camera, Viewport};
+    use std::path::PathBuf;
+
+    fn meta() -> Meta {
+        let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "static", "data", "underlay", "underlay.json"].iter().collect();
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_fade_as_a_function_of_scale() {
+        // full at 5 m a pixel and wider, nothing at 3.5 and closer, never rising on the way in
+        assert_eq!((FADE_FULL_AT, FADE_OUT_AT), (5.0, 3.5));
+        for s in [5.0, 5.5, 7.0, 12.0, 30.0, 110.0, 290.0] {
+            assert_eq!(fade(s), 1.0, "{s}");
+        }
+        for s in [3.5, 3.49, 3.0, 1.77] {
+            assert_eq!(fade(s), 0.0, "{s}");
+        }
+        assert!((fade(4.25) - 0.5).abs() < 1e-12);
+        let mut last = 0.0;
+        for i in 0..=200 {
+            let f = fade(3.5 + 1.5 * i as f64 / 200.0);
+            assert!(f >= last && (0.0..=1.0).contains(&f));
+            last = f;
+        }
+        // the tiles: from 30 m a pixel and closer, and only while the underlay shows
+        assert!(!tiles_wanted(30.01) && tiles_wanted(30.0) && tiles_wanted(3.51) && !tiles_wanted(3.5) && !tiles_wanted(1.77));
+        assert!(FADE_OUT_AT < FADE_FULL_AT && FADE_FULL_AT < TILES_BELOW);
+        // other scales from the address, for comparing
+        assert_eq!(Fade::parse("3,4.5"), Some(Fade { out_at: 3.0, full_at: 4.5 }));
+        assert_eq!(Fade::parse("0.1,0.2").map(|f| (f.at(1.77), f.tiles_wanted(1.77))), Some((1.0, true)));
+        assert!(Fade::parse("7,5").is_none() && Fade::parse("5").is_none() && Fade::parse("5,40").is_none() && Fade::parse("a,b").is_none());
+    }
+
+    #[test]
+    fn the_file_of_the_underlay() {
+        let m = meta();
+        assert_eq!(m.format, "greater-montreal-vehicles/underlay/1");
+        assert_eq!(m.credit, "Contains modified Copernicus Sentinel data 2026");
+        assert_eq!(m.terms, "Legal Notice on the use of Copernicus Sentinel Data and Service Information");
+        assert_eq!(m.lightening, 0.7);
+        let (w, h) = m.size();
+        // the 40 m image and the grid of 20 m tiles cover the rectangle exactly
+        assert_eq!((m.u40.width as f64 * m.u40.metres_per_pixel, m.u40.height as f64 * m.u40.metres_per_pixel), (w, h));
+        assert_eq!(m.t20.tiles.len() as u32, m.t20.columns * m.t20.rows);
+        let across: u32 = m.t20.tiles.iter().filter(|t| t[1] == 0).map(|t| t[2]).sum();
+        let down: u32 = m.t20.tiles.iter().filter(|t| t[0] == 0).map(|t| t[3]).sum();
+        assert_eq!((across as f64 * m.t20.metres_per_pixel, down as f64 * m.t20.metres_per_pixel), (w, h));
+        // one image fits the textures of every device that draws the app (WebGL 2: 2,048 at the least; 4,096 in practice)
+        assert!(m.u40.width <= 4096 && m.u40.height <= 4096);
+        // the rectangle holds the 82 and at least 5 km around them
+        let o: crate::data::types::Outlines = {
+            let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "static", "data", "outlines.json"].iter().collect();
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+        };
+        for polygon in &o.territory {
+            for ring in polygon {
+                for (x, y) in crate::data::types::decode_points(ring) {
+                    assert!(x - m.rectangle[0] >= 4900.0 && m.rectangle[2] - x >= 4900.0 && y - m.rectangle[1] >= 4900.0 && m.rectangle[3] - y >= 4900.0);
+                }
+            }
+        }
+        // the feather stays outside the 82
+        assert!(FEATHER_M <= 4900.0);
+        assert_eq!(m.tile_path(3, 7), format!("data/underlay/{}", m.t20.name.replace("{col}", "3").replace("{row}", "7")));
+        println!("underlay: {} x {} km, {} tiles of {} px at {} m, the image of {}", w / 1e3, h / 1e3, m.t20.tiles.len(), m.t20.tile_pixels, m.t20.metres_per_pixel, m.date);
+    }
+
+    /// The tiles of a view, against a count made another way: a tile is in
+    /// the view when one of a fine lattice of points of the view lies in it.
+    #[test]
+    fn the_tiles_of_a_view() {
+        let m = meta();
+        let side = m.t20.tile_pixels as f64 * m.t20.metres_per_pixel;
+        let lattice = |view: &Bounds| -> Vec<(u32, u32)> {
+            let mut found = std::collections::BTreeSet::new();
+            let n = 400;
+            for i in 0..=n {
+                for j in 0..=n {
+                    let (wx, wy) = (view.x0 + view.width() * i as f64 / n as f64, view.y0 + view.height() * j as f64 / n as f64);
+                    let (x, y) = from_world(wx, wy);
+                    let (c, r) = (((x - m.rectangle[0]) / side).floor(), ((m.rectangle[3] - y) / side).floor());
+                    if c >= 0.0 && r >= 0.0 && m.tile_place(c as u32, r as u32).is_some_and(|p| x < p.west + p.width && y > p.north - p.height) {
+                        found.insert((c as u32, r as u32));
+                    }
+                }
+            }
+            found.into_iter().collect()
+        };
+        // avenue du Parc at avenue du Mont-Royal, at four scales and three windows
+        let (cx, cy) = to_world(297_822.0, 5_041_878.0);
+        let mut counts = Vec::new();
+        for (w, h) in [(1568.0, 756.0), (390.0, 844.0), (1024.0, 1366.0)] {
+            for scale in [30.0, 20.0, 10.0, 4.0] {
+                let vp = Viewport::new(w, h, 1.0);
+                let view = Camera { cx, cy, scale }.view(&vp);
+                let mut got = m.visible_tiles(&view);
+                got.sort();
+                let want = lattice(&view);
+                // the lattice can miss a tile whose corner alone enters the view; it never finds one that is not there
+                assert!(want.iter().all(|t| got.contains(t)), "{w} x {h} at {scale}: {want:?} not all in {got:?}");
+                assert!(got.len() <= want.len() + 2, "{w} x {h} at {scale}: {} tiles against {} found by the lattice", got.len(), want.len());
+                counts.push(got.len());
+            }
+        }
+        println!("tiles of the views (three windows, at 30, 20, 10 and 4 m a pixel): {counts:?}");
+        // a close view shows one tile, or the few that meet there
+        let vp = Viewport::new(390.0, 844.0, 1.0);
+        let close = m.visible_tiles(&Camera { cx, cy, scale: 4.0 }.view(&vp));
+        assert!((1..=4).contains(&close.len()));
+        // the tile under the point is among them
+        let (c, r) = (((297_822.0 - m.rectangle[0]) / side).floor() as u32, ((m.rectangle[3] - 5_041_878.0) / side).floor() as u32);
+        assert!(close.contains(&(c, r)));
+        // a view outside the rectangle shows none; a view of everything shows all
+        let far = Bounds { x0: 500_000.0, y0: 500_000.0, x1: 510_000.0, y1: 510_000.0 };
+        assert!(m.visible_tiles(&far).is_empty());
+        let all = Bounds { x0: -200_000.0, y0: -200_000.0, x1: 200_000.0, y1: 200_000.0 };
+        assert_eq!(m.visible_tiles(&all).len(), m.t20.tiles.len());
+        // every tile's place lies inside the rectangle, and the places tile it without overlap
+        let area: f64 = m.t20.tiles.iter().map(|t| m.tile_place(t[0], t[1]).unwrap()).map(|p| p.width * p.height).sum();
+        let (w, h) = m.size();
+        assert!((area - w * h).abs() < 1.0);
+    }
+}

@@ -1,7 +1,9 @@
 //! The legend: the colours of the dots, the two fixed lines, the scale bar,
 //! the signature; and the north arrow. The legend of the density view: its
 //! levels, in vehicles per km², and the two lines that are always shown with
-//! it. The line of credits of the roads and of the names, over the map.
+//! it. The line of credits of the roads and of the names, over the map. With
+//! the satellite image switched on, the legend of the dots gains the image's
+//! credit line, as the image's own file gives it.
 //!
 //! The names of the fuel classes, their colours and the line on the fuel of
 //! each period come from `values.json`. They are shown from the first year
@@ -97,6 +99,17 @@ pub fn Legend() -> impl IntoView {
             format!("{} {}", m, t().unit_m)
         }
     };
+    // the satellite image's credit, while it is switched on and its file is loaded
+    let sat_credit = move || if state.satellite.get() { state.sat_credit.get() } else { None };
+    // the line changes the legend's height: the map measures its panels again (not at the first run:
+    // nothing has changed then)
+    Effect::new(move |before: Option<bool>| {
+        let shown = sat_credit().is_some();
+        if before.is_some_and(|b| b != shown) {
+            request_animation_frame(move || state.map.with_value(|map| map.refresh_layout()));
+        }
+        shown
+    });
     view! {
         <aside id="gmv-legend" class="panel legend" aria-label=move || t().legend>
             <p class="legend-fixed">{move || t().one_dot_one_vehicle}</p>
@@ -114,6 +127,9 @@ pub fn Legend() -> impl IntoView {
                 <span class="scale-label">{bar_label}</span>
                 <span class="legend-note">{move || t().position_is_illustration}</span>
             </div>
+            <Show when=move || sat_credit().is_some()>
+                <p id="gmv-sat-credit" class="legend-credit">{move || sat_credit().unwrap_or_default()}</p>
+            </Show>
             <p class="signature">{SIGNATURE}</p>
         </aside>
     }

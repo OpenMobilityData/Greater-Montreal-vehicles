@@ -12,6 +12,11 @@
 //! and of the names when they are drawn; the signature with the version
 //! stamp. Not in it: the tap panel, the controls, the tabs.
 //!
+//! On the Map tab the group also holds the switch « Satellite image » (off by
+//! default; its state is kept in the address as `sat=1`). A picture taken
+//! with the image under the dots carries the image's credit in the strip
+//! under the view, with the legend's lines.
+//!
 //! The clipboard exists only on a secure page (https, or localhost): where
 //! it is missing the copy button is shown disabled, with the reason as its
 //! title, and the save button works.
@@ -72,6 +77,11 @@ fn caption(state: AppState, snap: &Snapshot) -> Caption {
                 (false, false) => None,
             };
         }
+        // the satellite image's credit, when the image is in the picture: in the strip under the view,
+        // with the legend's lines (on the page it is a line of the legend)
+        if let (true, Some(credit)) = (snap.satellite, state.sat_credit.get_untracked()) {
+            c.notes.push(credit);
+        }
     }
     c
 }
@@ -95,7 +105,7 @@ fn take_picture(state: AppState) -> Option<Picture> {
             "title": c.title, "end_of": c.end_of, "year": c.year, "count": c.count, "count_label": c.count_label, "status": c.status,
             "legend_title": c.legend_title, "swatches": c.swatches.iter().map(|s| serde_json::json!([s.colour, s.label])).collect::<Vec<_>>(),
             "notes": c.notes, "signature": c.signature, "scale_bar": c.scale_bar.as_ref().map(|(px, words)| serde_json::json!([px, words])), "credits": c.credits,
-            "north": [c.north.0, c.north.1], "density": snap.density, "file": filename,
+            "north": [c.north.0, c.north.1], "density": snap.density, "file": filename, "satellite": snap.satellite,
         });
         let _ = js_sys::Reflect::set(&window, &wasm_bindgen::JsValue::from_str("gmvPictureWords"), &wasm_bindgen::JsValue::from_str(&words.to_string()));
     }
@@ -151,6 +161,24 @@ pub fn ViewTools() -> impl IntoView {
                             <path d="M5 12a7 7 0 1 0 2.2-5.1M5 4.5v4h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
                         </svg>
                         <span>{move || t().first_view}</span>
+                    </button>
+                </Show>
+                <Show when=move || !density()>
+                    <button
+                        id="gmv-sat"
+                        class="tool sat-switch"
+                        type="button"
+                        role="switch"
+                        aria-checked=move || if state.satellite.get() { "true" } else { "false" }
+                        on:click=move |_| {
+                            let on = state.satellite.get_untracked();
+                            state.map.with_value(|map| map.set_satellite(!on));
+                        }
+                    >
+                        <span class="switch-track" aria-hidden="true">
+                            <span class="switch-knob"></span>
+                        </span>
+                        <span>{move || t().satellite_switch}</span>
                     </button>
                 </Show>
                 <button class="tool copy-image" type="button" disabled=can_copy != Clipboard::Available title=copy_title on:click=on_copy>

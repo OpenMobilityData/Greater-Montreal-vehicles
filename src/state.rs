@@ -3,7 +3,8 @@
 //! (`#y=1958&x=297822,5041878&z=1.77&lang=en&sel=66023`; with the model after
 //! 2025 switched on, `#y=2047&m=1`; on another tab than the map,
 //! `&tab=density`, `&tab=charts` or `&tab=method`; the density view turned
-//! away from its first view, `&az=135&el=30`).
+//! away from its first view, `&az=135&el=30`; the satellite image switched on
+//! under the map, `&sat=1`).
 
 use std::sync::Arc;
 
@@ -132,6 +133,14 @@ pub struct Params {
     /// `?insecure=1`: behave as on a page that is not a secure one (plain
     /// http): no copying to the clipboard. For test drivers.
     pub insecure: bool,
+    /// `?satwater=image`: with the satellite image under the map, the
+    /// image's own water shows in place of the app's white water. For
+    /// comparing the two.
+    pub sat_water_image: bool,
+    /// `?satfade=OUT,FULL`: other scales for the fade of the satellite image
+    /// (metres a pixel: none at OUT and closer, whole at FULL and wider). For
+    /// comparing.
+    pub sat_fade: Option<crate::map::underlay::Fade>,
 }
 
 impl Params {
@@ -142,6 +151,8 @@ impl Params {
                 "seed" => p.seed = value.parse().ok(),
                 "fps" => p.fps = value == "1",
                 "insecure" => p.insecure = value == "1",
+                "satwater" => p.sat_water_image = value == "image",
+                "satfade" => p.sat_fade = crate::map::underlay::Fade::parse(value),
                 "test" => {
                     p.test = match value {
                         "sweep" => Some(Test::Sweep),
@@ -185,6 +196,8 @@ pub struct Fragment {
     /// direction around the centre and the angle above the horizon (none:
     /// the first view).
     pub view: Option<(f64, f64)>,
+    /// `sat=1`: the satellite image is switched on under the map of dots.
+    pub sat: bool,
 }
 
 impl Fragment {
@@ -200,6 +213,7 @@ impl Fragment {
                 "z" => f.scale = value.parse::<f64>().ok().filter(|z| z.is_finite() && *z > 0.0),
                 "lang" => f.lang = Lang::from_code(value),
                 "m" => f.model = value == "1",
+                "sat" => f.sat = value == "1",
                 "sel" if is_identifier(value) => f.selection = Some(Selection::Municipality(value.to_string())),
                 "hw" if is_identifier(value) => f.selection = Some(Selection::Highway(value.to_string())),
                 "tab" => f.tab = Tab::from_code(value).unwrap_or_default(),
@@ -252,6 +266,9 @@ impl Fragment {
         }
         if let Some((az, el)) = self.view {
             parts.push(format!("az={}&el={}", trim_number(az), trim_number(el)));
+        }
+        if self.sat {
+            parts.push("sat=1".to_string());
         }
         format!("#{}", parts.join("&"))
     }
@@ -313,6 +330,10 @@ pub struct AppState {
     pub angles: RwSignal<(f64, f64)>,
     /// The density view is its first view.
     pub first_view: RwSignal<bool>,
+    /// The satellite image under the map of dots is switched on.
+    pub satellite: RwSignal<bool>,
+    /// Its credit line, as its file gives it, once the file is loaded.
+    pub sat_credit: RwSignal<Option<String>>,
     /// The section of the method view to bring into view (its identifier),
     /// with a number that changes at each request.
     pub method_section: RwSignal<Option<(&'static str, u32)>>,
@@ -341,7 +362,9 @@ mod tests {
     #[test]
     fn the_query_options() {
         let p = Params::parse("?seed=1&fps=1");
-        assert_eq!(p, Params { seed: Some(1), fps: true, test: None, insecure: false });
+        assert_eq!(p, Params { seed: Some(1), fps: true, test: None, insecure: false, sat_water_image: false, sat_fade: None });
+        assert!(Params::parse("?satwater=image").sat_water_image);
+        assert!(!Params::parse("?satwater=plain").sat_water_image);
         assert!(Params::parse("?insecure=1").insecure);
         assert!(!Params::parse("?insecure=0").insecure);
         assert_eq!(Params::parse("?test=sweep").test, Some(Test::Sweep));
@@ -391,5 +414,11 @@ mod tests {
         assert_eq!(Fragment::parse("#tab=density&az=-15").view, Some((345.0, 50.0)));
         assert_eq!(Fragment::parse("#tab=density&el=95&az=722.26").format(), "#tab=density&az=2.3&el=80");
         assert_eq!(Fragment::parse("#tab=density&az=abc&el=inf").view, None);
+        // the satellite image under the map: off unless the address says so
+        assert!(!Fragment::parse("#y=1958").sat && !Fragment::parse("#sat=0").sat && !Fragment::parse("#sat=yes").sat);
+        let f = Fragment::parse("#y=2025&x=297822,5041878&z=20.00&lang=en&sat=1");
+        assert!(f.sat);
+        assert_eq!(f.format(), "#y=2025&x=297822,5041878&z=20.00&lang=en&sat=1");
+        assert_eq!(Fragment::parse("#sat=1&tab=density&az=135&el=30").format(), "#tab=density&az=135&el=30&sat=1");
     }
 }

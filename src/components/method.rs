@@ -349,6 +349,14 @@ mod tests {
         // the two sentences added in the sixth review copy, as given (the app's apostrophe is the typographic one)
         assert!(html.contains("For 1956 the chart follows the public table’s status, an estimate from published counts of a larger area; the video’s line draws that year dashed."));
         assert!(html.contains("Where a postal area has more registered vehicles than its households account for, the excess is placed inside the outlines of that area’s non-residential buildings: in Old Montréal this puts dots on a pier of the Old Port."));
+        // the satellite image's row and its limit (PROPOSED texts): what they say is what the image's own file says
+        let u: crate::map::underlay::Meta = data("underlay/underlay.json");
+        let row = EN.m.sources.iter().find(|(source, _)| source.contains("Sentinel-2")).expect("a row for the satellite image");
+        assert!(row.1.contains(&u.terms) && row.1.contains(&u.credit));
+        assert_eq!(u.date, "2026-06-03");
+        assert!(row.0.contains("June 3, 2026") && EN.m.limits.iter().any(|l| l.contains("satellite image") && l.contains("June 3, 2026")));
+        assert!(u.scenes.iter().all(|id| id.contains("_20260603_")) && u.lightening > 0.0);
+        assert!(html.contains(&esc(row.0)) && html.contains(&esc(&u.credit)));
         // what the first sentence says of 1956, from the file: the status of the 82 together, the chart's style, the video's strip line
         let i = v.by_year.years.iter().position(|y| *y == 1956).unwrap();
         assert_eq!(v.by_year.all82.status[i], "estimate from published counts of a larger area");

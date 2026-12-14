@@ -12,6 +12,7 @@ use super::dots::{dot_style, DotsLayer, ModelDraw};
 use super::highways::HighwaysLayer;
 use super::roads::RoadsLayer;
 use super::select::Segment;
+use super::underlay::{UnderlayLayer, UnderlayStats};
 
 pub type Gl = WebGl2RenderingContext;
 
@@ -128,6 +129,19 @@ pub struct Frame {
     pub model: Option<ModelDraw>,
     /// What marks the selection in this frame.
     pub marked: Marked,
+    /// The satellite image is drawn under the map of dots in this frame
+    /// (switched on by the reader); and where the water is drawn then.
+    pub underlay: Option<Water>,
+}
+
+/// With the satellite image under the map: what shows on the water.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Water {
+    /// The app's own white water, over the image.
+    #[default]
+    Plain,
+    /// The image's own water.
+    Image,
 }
 
 /// What of the selection's lines a frame draws.
@@ -185,6 +199,8 @@ pub struct DrawStats {
     pub dot_calls: u32,
     pub dot_radius_px: f32,
     pub dot_alpha: f32,
+    /// What the satellite image drew (nothing while it is off).
+    pub underlay: UnderlayStats,
 }
 
 pub struct Renderer {
@@ -200,6 +216,8 @@ pub struct Renderer {
     /// The density view (made when its tab is first shown).
     pub density: Option<DensityLayer>,
     pub dots: Option<DotsLayer>,
+    /// The satellite image (made when the reader first switches it on).
+    pub underlay: Option<UnderlayLayer>,
     /// The colours of the three fuel classes (the first is also the single
     /// colour of the years without classes).
     pub class_colours: [[f32; 3]; 3],
@@ -215,7 +233,7 @@ impl Renderer {
         let lines = LineProgram::new(&gl)?;
         let basemap = Basemap::new(&gl)?;
         let highways = HighwaysLayer::new();
-        Ok(Renderer { gl, lines, lines_turned: None, basemap, highways, roads: RoadsLayer::default(), density: None, dots: None, class_colours: super::dots::CLASS_COLOURS, highlight: Highlight::default() })
+        Ok(Renderer { gl, lines, lines_turned: None, basemap, highways, roads: RoadsLayer::default(), density: None, dots: None, underlay: None, class_colours: super::dots::CLASS_COLOURS, highlight: Highlight::default() })
     }
 
     /// The name of the graphics card as the browser gives it (for reports).
@@ -250,7 +268,25 @@ impl Renderer {
         let mix = |pair: (f64, f64)| (pair.1 + (pair.0 - pair.1) * wideness) * thin * f.vp.dpr;
 
         gl.disable(Gl::BLEND);
-        self.basemap.draw_fills(gl, f.cam.scale, centre, k);
+        let mut under = UnderlayStats::default();
+        match (f.underlay, &mut self.underlay) {
+            // the satellite image: over the land's fill (and over the water's, or under it), under everything else
+            (Some(water), Some(layer)) if layer.has_wide() && layer.fade.at(f.cam.scale) > 0.0 => {
+                let view = f.cam.view(&f.vp);
+                if water == Water::Plain {
+                    self.basemap.draw_land(gl, f.cam.scale, centre, k);
+                    gl.enable(Gl::BLEND);
+                    under = layer.draw(gl, centre, k, &view, f.cam.scale);
+                    gl.disable(Gl::BLEND);
+                    self.basemap.draw_water(gl, f.cam.scale, centre, k);
+                } else {
+                    self.basemap.draw_fills(gl, f.cam.scale, centre, k);
+                    gl.enable(Gl::BLEND);
+                    under = layer.draw(gl, centre, k, &view, f.cam.scale);
+                }
+            }
+            _ => self.basemap.draw_fills(gl, f.cam.scale, centre, k),
+        }
         gl.enable(Gl::BLEND);
         self.lines.begin(gl, centre, k, half_px, f.t as f32);
         self.basemap.draw_lines(gl, &self.lines, f.cam.scale, mix(LAND_EDGE_PX) as f32, mix(OUTLINE_PX) as f32);
@@ -260,7 +296,7 @@ impl Renderer {
             self.lines.draw(gl, piece, HIGHWAY, (SELECTED_HIGHWAY_PX * f.vp.dpr) as f32);
         }
 
-        let mut stats = DrawStats::default();
+        let mut stats = DrawStats { underlay: under, ..DrawStats::default() };
         if let Some(dots) = &self.dots {
             let style = dot_style(f.cam.scale, f.wide_scale, f.n_dots, f.vp.dpr);
             let margin = style.radius_px as f64 / f.vp.dpr * f.cam.scale + 1.0;
@@ -268,7 +304,7 @@ impl Renderer {
             let view = Bounds { x0: view.x0 - margin, y0: view.y0 - margin, x1: view.x1 + margin, y1: view.y1 + margin };
             let t_units = crate::data::grid::time_units(f.year0, f.t) as f32;
             let (n, calls) = dots.draw(gl, &view, centre, k, t_units, &style, &self.class_colours, f.model);
-            stats = DrawStats { dot_vertices: n, dot_calls: calls, dot_radius_px: style.radius_px, dot_alpha: style.alpha };
+            stats = DrawStats { dot_vertices: n, dot_calls: calls, dot_radius_px: style.radius_px, dot_alpha: style.alpha, underlay: under };
         }
         // the outline of the selection, over the dots: at the level of detail the base map uses, if it is ready
         let levels = if f.cam.scale < FINE_BELOW_M_PER_PX { [1, 0] } else { [0, 1] };

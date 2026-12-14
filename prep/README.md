@@ -7,6 +7,7 @@ Python 3 with pandas, numpy, shapely (2.1 or later, for the coverage functions),
 No program downloads anything, and none has a built-in path outside this repository: every outside input is an
 argument. Replace the placeholders in capitals below with your own paths.
 `prep_roads.py` and its test also use pyogrio (GDAL with its OpenStreetMap driver), pyproj and scipy.
+`prep_underlay.py` uses rasterio (GDAL) and Pillow with WebP; its test, Pillow and shapely (and rasterio with `--tci`).
 
 ## Inputs: which are public
 
@@ -20,6 +21,7 @@ argument. Replace the placeholders in capitals below with your own paths.
 | `WATER_LARGE` | GeoParquet of OpenStreetMap water bodies of 20,000 m² or more around the 82 (EPSG:32188) | not in a repository; derived from OpenStreetMap (ODbL), Geofabrik's Québec extract of November 11, 2026 |
 | `WATER_ALL` | GeoParquet of every OpenStreetMap water polygon around the 82 (EPSG:32188) | the same |
 | `OSM_EXTRACT` | an OpenStreetMap extract that covers the 82, in the `.osm.pbf` format (its `lines` layer is read in the box of the 82) | public, not in a repository: © OpenStreetMap contributors, ODbL; the file used is Geofabrik's Québec extract of November 11, 2026 |
+| `TCI_1`, `TCI_2` | two Copernicus Sentinel-2 Level-2A true-colour images (`TCI.tif`: bands 4, 3, 2; 8 bits; 10 m; cloud-optimized GeoTIFF) of one pass that together cover the 82; the files used are the scenes `S2B_18TWR_20260603_0_L2A` and `S2B_18TXR_20260603_0_L2A` (June 3, 2026), named `<scene>_TCI.tif` | public, not in a repository: Copernicus Sentinel data, free under the « Legal Notice on the use of Copernicus Sentinel Data and Service Information »; a modified image carries « Contains modified Copernicus Sentinel data 2026 » |
 | `BOROUGHS` | the Ville de Montréal's file « Limites administratives de l'agglomération de Montréal », GeoJSON (fields `NOM` and `TYPE`; 34 rows, 19 of them of type « Arrondissement ») | public, not in a repository: Ville de Montréal open data, CC BY 4.0 |
 
 ## The programs
@@ -30,6 +32,7 @@ python prep/prep_markers.py
 python prep/prep_highways.py --geometry HIGHWAY_LINES
 python prep/prep_outlines.py --municipalities MUNICIPALITIES --water-coarse WATER_LARGE --water-fine WATER_ALL
 python prep/prep_roads.py    --osm OSM_EXTRACT --boroughs BOROUGHS
+python prep/prep_underlay.py --tci TCI_1 TCI_2
 ```
 
 | Program | Writes | What it does |
@@ -41,12 +44,17 @@ python prep/prep_roads.py    --osm OSM_EXTRACT --boroughs BOROUGHS
 | `check_image.py --out PICTURE.png` | a picture | the outlines, the water and the autoroutes by decade, decoded from the JSON files alone, for checking by eye |
 | `prep_roads.py` | `static/data/roads.json` | for the close zoom: the main roads inside the 82 with their names (OpenStreetMap ways tagged trunk, primary, secondary or tertiary; the autoroutes of `highways.json` are not repeated; ways of the same name and class that touch are one road; lines simplified at 3 m, in whole metres, delta-encoded; sorted by class, the longest first), and a label point for each of the 82 municipalities and of Montréal's 19 boroughs. It runs after `prep_outlines.py` and `prep_highways.py`, whose files it reads. |
 | `prep_roads.py --check-image PICTURE.png` | a picture | the roads by class over the 82, and a close view 3.4 km wide with the road names along the lines and the borough names, decoded from `roads.json` and `outlines.json` alone (`--close-centre X Y`, `--close-width`) |
+| `prep_underlay.py` | `static/data/underlay/`: `underlay.json`, `u40.webp`, `t20/<col>_<row>.webp` | the optional satellite image under the map of dots: the two images warped to EPSG:32188 at 10 m (cubic; where they overlap, the first one given), cut to the 82 plus 5 km, averaged to 40 m (one image) and to 20 m (110 tiles of 512 pixels), lightened 70 % toward white, written as WebP. It stops if a pixel of the rectangle lies outside every image. It runs after `prep_outlines.py`, whose fine file gives the bounds. About a minute, about 1 GB of memory; nothing is written but the folder. |
+| `prep_underlay.py --sizes-only` | nothing | prints what the 40 m image and the 20 m tiles would weigh as JPEG and as WebP at a few qualities, lightened and not |
 
 Options: `--out` (or `--out-dir`) on every program; `--table`, `--tolerance` (`prep_highways.py`); `--coarse-tolerance`,
 `--fine-tolerance`, `--margin-km` (`prep_outlines.py`); `--note-en`, `--note-fr` (`prep_markers.py`).
 `prep_roads.py`: `--data-dir`, `--out`, `--tolerance`, `--near` and `--max-angle` (the trunk ways that run along an
 autoroute line), `--join-m` (take ways of one name and class this near each other as touching; 0 by default: they
 must touch), `--min-tertiary-m` (leave out shorter tertiary roads; 0 by default: none).
+`prep_underlay.py`: `--data-dir`, `--out`, `--margin-km` (5), `--lighten` (0.7), `--format` (`webp` or `jpeg`),
+`--quality` (90), `--scene-ids` (if the file names are not `<scene>_TCI.tif`). The images are downloads: run it
+with Python's `-I` and not from their folder.
 
 ## The tests
 
@@ -59,6 +67,7 @@ python prep/tests/test_markers.py
 python prep/tests/test_highways.py
 python prep/tests/test_outlines.py --municipalities MUNICIPALITIES
 python prep/tests/test_roads.py    --osm OSM_EXTRACT --boroughs BOROUGHS
+python prep/tests/test_underlay.py --tci TCI_1 TCI_2
 ```
 
 | Test | What it checks |
@@ -68,6 +77,7 @@ python prep/tests/test_roads.py    --osm OSM_EXTRACT --boroughs BOROUGHS
 | `test_highways.py` (T4) | no piece has a year other than its row's in the public table; texts and flag equal the table; the five statuses; three public wordings; no reader's code (P, R, D or H and one or two digits; piece ids and section ids are told apart) and none of four working words in any text of `highways.json` or of the public table; the network's length at the end of 1960, 1970, 1980, 1990, 2000, 2010 and 2025, and in all, within 1 % of the check values; every line decodes |
 | `test_outlines.py` | 82 municipalities, 16, 1 and 65 by part; each area within 3 % (coarse) or 1 % (fine) of the original; no overlap between neighbours above 1 m²; no gap (the 82 and the outside fill the frame to within 1 m²); the territory is the union of the 82; sizes under the limits |
 | `test_roads.py` | every line decodes inside the frame; the four classes and the order; counts and km by class; `length_m` against the lines drawn; no road outside the 82 by more than the tolerance and the rounding; no trunk road along an autoroute line of `highways.json`; 82 municipal label points, each inside its own polygon and out of the water; 19 boroughs, each point inside the municipality of Montréal's polygon; ten road names found by name, and two at a known crossing; no absolute path. With `--osm`: every road name is the `name` tag of a way of the same class in the extract. With `--boroughs`: the 19 names are the City file's, and each point is inside its borough. Without them those two checks print `NOT RUN`. |
+| `test_underlay.py` | the fields of `underlay.json`, the credit and the terms' name, no absolute path; the rectangle holds the bounds of the 82 (both outline files) and 5 km around them; the 40 m image decodes at its stated size, covers the rectangle and is under 2,000,000 bytes; every tile listed exists and decodes at 512 × 512 or its stated size, the list is the whole grid, no file is unlisted, and the tiles are under 6,000,000 bytes together; the tiles averaged to 40 m are the 40 m image; no pixel of the 82's territory (nor of the rectangle) is darker than a lightened pixel can be. With `--tci`: every point of the territory's outline and the rectangle's corners lie inside an image's footprint; without it that check prints `NOT RUN`. |
 
 ## Words used
 

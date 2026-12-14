@@ -346,6 +346,13 @@ dd {
     color: var(--muted);
 }
 
+/* the credit of the satellite image, while it is switched on */
+.legend-credit {
+    margin-top: 3px;
+    font-size: 10.5px;
+    color: var(--muted);
+}
+
 .signature {
     margin-top: 3px;
     font-size: 11px;
@@ -563,6 +570,32 @@ dd {
 
 .tool svg {
     flex: none;
+}
+
+/* the switch of the satellite image under the map: a tool with the small track of a switch */
+.sat-switch {
+    gap: 6px;
+}
+
+.sat-switch .switch-track {
+    width: 24px;
+    height: 13px;
+    border-radius: 7px;
+}
+
+.sat-switch .switch-knob {
+    top: 2px;
+    left: 2px;
+    width: 9px;
+    height: 9px;
+}
+
+.sat-switch[aria-checked="true"] .switch-track {
+    background: var(--navy);
+}
+
+.sat-switch[aria-checked="true"] .switch-knob {
+    left: 13px;
 }
 
 .tool:disabled {
@@ -1331,6 +1364,17 @@ dd {
 /* in a narrow window the panel of a selection lies over the bottom of the
    map: the plain map, which cannot be moved, keeps clear of it */
 @media (max-width: 899.98px) {
+    /* the three tools of the map in one row on a phone 390 px wide */
+    .tools {
+        gap: 4px;
+        max-width: calc(100% - var(--gmv-left) - 60px);
+    }
+
+    .tool {
+        gap: 4px;
+        padding: 2px 6px;
+    }
+
     .map-view:has(#gmv-panel) .fallback {
         bottom: calc(var(--gmv-bottom) + 30%);
     }

@@ -1,6 +1,6 @@
 # The data files of `static/data/`: exact structure
 
-Five JSON files, UTF-8, written compact (no spaces), one object each, ending with a line feed. They are generated
+JSON files, UTF-8, written compact (no spaces), one object each, ending with a line feed. They are generated
 by the programs of `prep/` and are never edited by hand. Every file has `"format"` (a name and a version number,
 for example `greater-montreal-vehicles/values/1`) and `"signature"` (« OpenMobilityData MTL »).
 
@@ -347,3 +347,59 @@ wherever the borough names are.
   polygon (the polygon less the water of `outlines.json`). It is inside the polygon in both outline files and in no
   water polygon of either; a borough's point is inside the borough and inside the polygon of code `66023`. The
   smallest circles: 164 m (L'Île-Dorval) among the municipalities, 742 m (Outremont) among the boroughs.
+
+## 6. `underlay/` (from `prep_underlay.py`): the optional satellite image under the map of dots
+
+A folder, not a file: `static/data/underlay/`. The app fetches nothing of it until the reader switches the image on
+(it is off by default); then `underlay.json` and the 40 m image, and, from 30 m a pixel and closer, the 20 m tiles
+the view shows. 4,385,487 bytes in all: `u40.webp` 1,030,758; the 110 tiles 3,351,524 together; the JSON 3,205.
+
+```
+underlay/underlay.json
+underlay/u40.webp                 one image, 40 m a pixel, 2,604 x 2,352 pixels
+underlay/t20/<col>_<row>.webp     110 tiles, 20 m a pixel, 512 x 512 pixels (the last column 88 wide, the last row 96 high)
+```
+
+**The images.** WebP, lossy (quality 90), three colours, no transparency. EPSG:32188, **north up** (the first row of
+pixels is the northern edge of the rectangle, the first column its western edge): the app turns the map itself.
+**The pixels are already lightened toward white**: each colour value `v` (0 to 255) is stored as
+`v + (255 - v) x lightening`, with `lightening` 0.7, so no stored value is under 178 (less the coding's error). A
+decoder draws them as they are. WebP was chosen over JPEG by size on the lightened image (at the same setting
+names, 56 to 70 % of the bytes) and because every browser that gives the app the WebGL 2 context it needs also
+decodes WebP (Chrome 32, Firefox 65, Safari 14 and later).
+
+**The rectangle** is the bounds of the 82 together (`outlines_fine.json`) plus 5 km, grown to whole multiples of
+80 m, so that pixels of 10, 20 and 40 m share their edges: 104.16 x 94.08 km. Every pixel of it has an image
+(`pixels_without_image` is 0; the program stops otherwise), so the files carry no mask: where the image ends
+(the rectangle's edge) the app feathers it into its own ground colours by a rule of its own, from the rectangle.
+
+**The tiles.** Tile (`col`, `row`) covers, in metres, `x` from `rectangle[0] + col x 10240` and `y` down from
+`rectangle[3] - row x 10240`; its width and height in pixels are in `tiles` (512, or less on the last column and
+the last row: the tiles are not padded). Every tile of the grid exists.
+
+```
+{ "format": "greater-montreal-vehicles/underlay/1", "signature", "what",
+  "credit": "Contains modified Copernicus Sentinel data 2026",        must be shown wherever the image is drawn
+  "terms":  "Legal Notice on the use of Copernicus Sentinel Data and Service Information",
+  "source",                                              a sentence for people
+  "scenes": ["S2B_18TWR_20260603_0_L2A", "S2B_18TXR_20260603_0_L2A"],  the Sentinel-2 scenes, the preferred one first
+  "date": "2026-06-03",                                  the day of the image
+  "crs": "EPSG:32188", "units": "metre",
+  "rectangle": [xmin, ymin, xmax, ymax],                 whole metres; y grows to the north
+  "rectangle_rule", "orientation",                       sentences for people
+  "image_format": "webp", "quality": 90,
+  "lightening": 0.7, "lightening_rule",
+  "resampling",                                          a sentence: warped at 10 m (cubic), then means of 4 or 16 pixels
+  "pixels_without_image": 0,                             pixels of the rectangle outside every image
+  "pixels_black_in_the_images": 2,                       pixels inside an image that are 0 in all three colours
+  "u40": { "file": "u40.webp", "metres_per_pixel": 40, "width": 2604, "height": 2352, "bytes" },
+  "t20": { "name": "t20/{col}_{row}.webp",               replace {col} and {row}
+           "metres_per_pixel": 20, "tile_pixels": 512,
+           "width": 5208, "height": 4704,                the whole level, in pixels
+           "columns": 11, "rows": 10, "origin",
+           "tiles": [ [col, row, width, height], … ],    the tiles that exist (all 110), row by row
+           "bytes" } }                                   of the 110 files together
+```
+
+In Rust: `rectangle: [f64; 4]`, `tiles: Vec<[u32; 4]>`, the sizes `u32`, `lightening: f64` (`src/map/underlay.rs`
+reads only what it draws with).

@@ -24,6 +24,8 @@
 //! number of frames of the map of dots drawn since the page was loaded, and
 //! `window.gmvDensityFrames()` those of the density view, for test drivers:
 //! while the Density tab is shown the map of dots draws no frame.
+//! `window.gmvUnderlayFrames()` counts the frames that drew the satellite
+//! image, and `window.gmvUnderlay` says what the last frame drew of it.
 //!
 //! The density view (`density.rs`, `data/density.rs`): the same frame loop
 //! draws it; its surface is made again only when the time shown changes.
@@ -40,6 +42,12 @@
 //! when the scale first goes below 25 m a pixel; the names are laid out on a
 //! canvas of their own, over the map, a moment after the camera has come to
 //! rest, and hidden while it moves.
+//!
+//! The satellite image under the map of dots (`underlay.rs`): off by default;
+//! `set_satellite` switches it, `ensure_underlay` fetches its description and
+//! its 40 m image the first time, and `request_tiles` fetches the 20 m tiles
+//! of the view when the camera has come to rest (with the names). With it
+//! off, a frame makes the calls it made before the underlay existed.
 
 pub mod basemap;
 pub mod camera;
@@ -51,6 +59,7 @@ pub mod labels;
 pub mod oblique;
 pub mod roads;
 pub mod select;
+pub mod underlay;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -74,6 +83,7 @@ use oblique::Oblique;
 use gl::{DrawStats, Frame, Highlight, Marked, Renderer};
 use labels::LabelData;
 use select::{HighwayShapes, Shapes};
+use underlay::{UnderlayLayer, UnderlayStats};
 
 /// Play: this many milliseconds a year.
 pub const PLAY_MS_PER_YEAR: f64 = 500.0;
@@ -110,6 +120,10 @@ const TURN_ANIM_MS: f64 = 260.0;
 /// (6 of its 10 seconds); the rest is the angle above the horizon, from its
 /// lowest to its highest and back.
 const TEST_TURN_SHARE: f64 = 0.6;
+/// The satellite image's tiles that have arrived are handed to the graphics
+/// card this many a frame (handing over a whole view's tiles in one frame
+/// made that frame three times as long: measured).
+const TILE_UPLOADS_PER_FRAME: usize = 2;
 /// The names are laid out this long after the camera last moved.
 const LABELS_DELAY_MS: i32 = 180;
 
@@ -141,6 +155,10 @@ pub struct MapSignals {
     pub angles: RwSignal<(f64, f64)>,
     /// The density view is its first view (direction, angle and the widest scale).
     pub first_view: RwSignal<bool>,
+    /// The satellite image under the map of dots is switched on.
+    pub satellite: RwSignal<bool>,
+    /// Its credit line, as its file gives it, once the file is loaded.
+    pub sat_credit: RwSignal<Option<String>>,
 }
 
 /// The times of the steps that bring the model after 2025 to the graphics
@@ -228,6 +246,8 @@ pub struct Snapshot {
     /// What of `roads.json` is in the picture: bit 0 the roads or their
     /// names, bit 1 names of boroughs.
     pub roads_shown: u8,
+    /// The satellite image is drawn in the picture.
+    pub satellite: bool,
 }
 
 /// An animated change of scale about a point of the screen.
@@ -257,6 +277,8 @@ struct Script {
     part_tilt: Option<(usize, usize)>,
     /// The density run: the times of each surface made (sum, smooth, upload).
     surfaces: Vec<(f64, f64, f64)>,
+    /// The frames that had drawn the satellite image when the run started.
+    underlay_frames: u64,
 }
 
 /// What a frame tells the page, applied once the map is no longer borrowed.
@@ -272,6 +294,8 @@ struct Ui {
     fetch_roads: bool,
     /// The camera is no longer where the names were laid out.
     labels_stale: bool,
+    /// A measuring run with the satellite image on: tiles of the view are missing.
+    fetch_tiles: bool,
     markers: Option<u64>,
     /// The density view's angles, and whether it is its first view.
     angles: Option<(f64, f64)>,
@@ -406,6 +430,22 @@ struct MapCore {
     label_layouts: u32,
     /// The widths of the texts already measured: (style, size, text).
     label_widths: std::collections::HashMap<(labels::Style, u32, String), f32>,
+    /// The satellite image under the map of dots is switched on (the layer
+    /// itself is the renderer's, once its files are loaded).
+    sat: bool,
+    /// With it: the app's own water over the image, or the image's.
+    sat_water: gl::Water,
+    /// The scales of its fade (the app's own, unless the address gave others).
+    sat_fade: underlay::Fade,
+    /// Its description and its 40 m image were asked for.
+    underlay_requested: bool,
+    /// The 20 m tiles on their way (until they are on the graphics card).
+    tiles_in_flight: Vec<(u32, u32)>,
+    /// The tiles that have arrived, decoded, and wait for their frame.
+    tiles_arrived: Vec<(u32, u32, web_sys::HtmlImageElement)>,
+    /// The frames that drew the underlay, and what the test drivers were last told.
+    underlay_frames: Rc<Cell<u64>>,
+    told_underlay: Option<(bool, bool, UnderlayStats, usize, usize)>,
 }
 
 fn now_ms() -> f64 {
@@ -816,7 +856,7 @@ impl MapCore {
     fn draw_density(&mut self, timed: bool) -> f64 {
         let t = self.density_time();
         let o = self.oblique_draw();
-        let frame = Frame { cam: self.cam, vp: self.vp, t, year0: self.year0, n_dots: 0.0, wide_scale: self.wide_scale, model: None, marked: Marked::Nothing };
+        let frame = Frame { cam: self.cam, vp: self.vp, t, year0: self.year0, n_dots: 0.0, wide_scale: self.wide_scale, model: None, marked: Marked::Nothing, underlay: None };
         let Some(r) = &mut self.renderer else {
             return 0.0;
         };
@@ -878,9 +918,56 @@ impl MapCore {
         self.density_cells.is_some() && self.renderer.as_ref().and_then(|r| r.density.as_ref()).is_some_and(|d| d.has_mask() && d.has_surface)
     }
 
+    /// The satellite image's 40 m image is on the graphics card.
+    fn underlay_ready(&self) -> bool {
+        self.renderer.as_ref().and_then(|r| r.underlay.as_ref()).is_some_and(|u| u.has_wide())
+    }
+
+    /// For test drivers: what of the satellite image the last frame drew
+    /// (`window.gmvUnderlay`), told when it changes.
+    fn tell_underlay(&mut self) {
+        let loaded = self.renderer.as_ref().and_then(|r| r.underlay.as_ref()).map(|u| u.tiles_loaded()).unwrap_or(0);
+        let stats = if self.sat { self.stats.underlay } else { UnderlayStats::default() };
+        let key = (self.sat, self.underlay_ready(), stats, loaded, self.tiles_in_flight.len());
+        if self.told_underlay == Some(key) {
+            return;
+        }
+        self.told_underlay = Some(key);
+        let json = serde_json::json!({
+            "on": self.sat, "ready": self.underlay_ready(), "wide_drawn": stats.wide, "tiles_drawn": stats.tiles, "tiles_missing": stats.missing,
+            "alpha": stats.alpha, "tiles_loaded": loaded, "tiles_in_flight": self.tiles_in_flight.len(), "scale": self.cam.scale,
+            "water": if self.sat_water == gl::Water::Image { "image" } else { "plain" }, "frames": self.underlay_frames.get(),
+            "fade": [self.sat_fade.out_at, self.sat_fade.full_at], "tiles_below": underlay::TILES_BELOW,
+        });
+        set_global("gmvUnderlay", &JsValue::from_str(&json.to_string()));
+    }
+
+    /// Hand a few of the satellite image's tiles that have arrived to the
+    /// graphics card (the rest wait for the next frames).
+    fn upload_tiles(&mut self) {
+        let view = self.cam.view(&self.vp);
+        let scale = self.cam.scale;
+        let n = self.tiles_arrived.len().min(TILE_UPLOADS_PER_FRAME);
+        for (col, row, image) in self.tiles_arrived.drain(..n) {
+            self.tiles_in_flight.retain(|t| *t != (col, row));
+            let Some(r) = &mut self.renderer else {
+                continue;
+            };
+            if let Some(layer) = &mut r.underlay {
+                let keep = if layer.fade.tiles_wanted(scale) { layer.meta.visible_tiles(&view) } else { Vec::new() };
+                if let Err(e) = layer.set_tile(&r.gl, col, row, &image, &keep) {
+                    web_sys::console::warn_1(&JsValue::from_str(&format!("a tile of the satellite image: {e}")));
+                }
+            }
+        }
+    }
+
     fn draw(&mut self, timed: bool) -> f64 {
         if self.density_tab {
             return self.draw_density(timed);
+        }
+        if !self.tiles_arrived.is_empty() {
+            self.upload_tiles();
         }
         let frame = Frame {
             cam: self.cam,
@@ -891,6 +978,7 @@ impl MapCore {
             wide_scale: self.wide_scale,
             model: self.model_draw(),
             marked: self.marked(),
+            underlay: self.sat.then_some(self.sat_water),
         };
         let Some(r) = &mut self.renderer else {
             return 0.0;
@@ -899,7 +987,7 @@ impl MapCore {
         self.stats = r.draw(&frame);
         self.dirty = false;
         self.frames.set(self.frames.get() + 1);
-        if timed {
+        let ms = if timed {
             // read one pixel back: the call returns only when the graphics
             // card has drawn the frame, which times the drawing itself
             let mut px = [0u8; 4];
@@ -907,7 +995,14 @@ impl MapCore {
             now_ms() - t0
         } else {
             0.0
+        };
+        if self.sat {
+            if self.stats.underlay.wide || self.stats.underlay.tiles > 0 {
+                self.underlay_frames.set(self.underlay_frames.get() + 1);
+            }
+            self.tell_underlay();
         }
+        ms
     }
 
     fn start_script_if_ready(&mut self) {
@@ -925,6 +1020,10 @@ impl MapCore {
             }
             self.fade = 0.0;
             self.fade_anim = None;
+        }
+        if self.sat && kind != Test::Density && !self.underlay_ready() {
+            // a run with the satellite image switched on measures it drawn
+            return;
         }
         if kind == Test::Density && !(self.density_tab && self.density_ready()) {
             // the run of the density view needs its cells and its land texture
@@ -950,6 +1049,7 @@ impl MapCore {
             part_three: None,
             part_tilt: None,
             surfaces: Vec::new(),
+            underlay_frames: self.underlay_frames.get(),
         });
         self.dirty = true;
     }
@@ -1072,6 +1172,13 @@ impl MapCore {
             "device_pixel_ratio": self.vp.dpr,
             "renderer": renderer,
         });
+        if self.sat {
+            // the run was made with the satellite image switched on
+            json["satellite_image"] = serde_json::json!({
+                "frames_that_drew_it": self.underlay_frames.get() - s.underlay_frames,
+                "tiles_on_the_graphics_card_at_the_end": self.renderer.as_ref().and_then(|r| r.underlay.as_ref()).map(|l| l.tiles_loaded()).unwrap_or(0),
+            });
+        }
         if s.kind == Test::Density {
             // the two parts of the run apart, and the times of the surfaces made
             let (i, d) = s.part_two.unwrap_or((s.intervals.len(), s.draws.len()));
@@ -1185,6 +1292,17 @@ impl MapCore {
                 "dots of the end of {LAST_YEAR} that are not in the model's picture: {}, drawn at {:.2} of the others' opacity",
                 crate::i18n::group_digits((v.dots_at(BASE_T) - v.model_dots_at(BASE_T)).round() as i64, ","),
                 self.fade
+            )));
+        }
+        if self.sat && !self.density_tab {
+            let u = self.stats.underlay;
+            lines.push(line(format!(
+                "satellite image: {}; opacity {:.2}; 20 m tiles drawn {}, not there yet {}, on the graphics card {}",
+                if !self.underlay_ready() { "loading" } else if u.wide { "the 40 m image drawn" } else if u.tiles > 0 { "tiles only" } else { "not drawn at this scale" },
+                u.alpha,
+                u.tiles,
+                u.missing,
+                self.renderer.as_ref().and_then(|r| r.underlay.as_ref()).map(|l| l.tiles_loaded()).unwrap_or(0)
             )));
         }
         lines.push(line(format!(
@@ -1368,7 +1486,12 @@ impl MapCore {
             self.last_frame_ms = Some(now);
         }
 
-        ui.again = self.playing || self.zoom_anim.is_some() || self.turn_anim.is_some() || self.script.is_some() || self.fade_anim.is_some();
+        // tiles of the satellite image still wait for their frame: draw again
+        let tiles_wait = !self.density_tab && !self.tiles_arrived.is_empty() && self.renderer.is_some();
+        if tiles_wait {
+            self.dirty = true;
+        }
+        ui.again = self.playing || self.zoom_anim.is_some() || self.turn_anim.is_some() || self.script.is_some() || self.fade_anim.is_some() || tiles_wait;
         self.last_continuous = ui.again;
         ui.year = Some(self.year());
         let mask = self.markers_at();
@@ -1418,6 +1541,8 @@ impl MapCore {
         // the names were laid out for another camera, or for another canvas
         // (not during a measuring run, and not under the density view, which has none)
         ui.labels_stale = self.labels.is_some() && !self.density_tab && self.script.is_none() && self.labels_cam != Some((self.cam, self.vp));
+        // during a measuring run the camera never rests: the tiles of the view are asked for as they are missed
+        ui.fetch_tiles = self.sat && self.script.is_some() && self.stats.underlay.missing > 0;
         ui
     }
 }
@@ -1534,9 +1659,18 @@ impl MapHandle {
             labels_hidden: true,
             label_layouts: 0,
             label_widths: std::collections::HashMap::new(),
+            sat: fragment.sat,
+            sat_water: gl::Water::default(),
+            sat_fade: underlay::FADE,
+            underlay_requested: false,
+            tiles_in_flight: Vec::new(),
+            tiles_arrived: Vec::new(),
+            underlay_frames: Rc::new(Cell::new(0)),
+            told_underlay: None,
         };
         // for test drivers: the number of frames drawn so far, of the map of dots and of the density view
-        for (name, frames) in [("gmvFrames", core.frames.clone()), ("gmvDensityFrames", core.density_frames.clone())] {
+        // (and of the frames that drew the satellite image)
+        for (name, frames) in [("gmvFrames", core.frames.clone()), ("gmvDensityFrames", core.density_frames.clone()), ("gmvUnderlayFrames", core.underlay_frames.clone())] {
             let counter = Closure::<dyn Fn() -> f64>::new(move || frames.get() as f64);
             set_global(name, counter.as_ref());
             counter.forget();
@@ -1645,6 +1779,9 @@ impl MapHandle {
             self.request_frame();
             if density {
                 self.load_density_cells();
+            } else {
+                // the satellite image, if it was switched on while another tab was shown
+                self.ensure_underlay();
             }
         } else {
             if signals.playing.get_untracked() {
@@ -1704,6 +1841,9 @@ impl MapHandle {
             self.hide_labels();
             self.schedule_labels();
         }
+        if ui.fetch_tiles {
+            self.request_tiles();
+        }
         if address {
             self.schedule_address();
         }
@@ -1762,6 +1902,7 @@ impl MapHandle {
                 tab: core.signals.tab.get_untracked(),
                 // the density view's two angles, when they are not the first view's
                 view: (!core.view.is_first()).then_some((core.view.az, core.view.el)),
+                sat: core.sat,
             }
         };
         if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
@@ -1773,6 +1914,9 @@ impl MapHandle {
     pub fn apply_fragment(&self, fragment: &Fragment) {
         if self.0.core.borrow().model_wanted != fragment.model {
             self.set_model(fragment.model);
+        }
+        if self.0.core.borrow().sat != fragment.sat {
+            self.set_satellite(fragment.sat);
         }
         {
             let mut core = self.0.core.borrow_mut();
@@ -1998,6 +2142,10 @@ impl MapHandle {
                 }
             }
             core.density_t = None;
+            // the satellite image is gone with the context: its files are asked for again with the map's
+            core.underlay_requested = false;
+            core.tiles_in_flight.clear();
+            core.tiles_arrived.clear();
             core.dirty = true;
             core.model_status()
         };
@@ -2373,6 +2521,7 @@ impl MapHandle {
             east: seen.east_on_screen(camera::MAP_TURN_DEG),
             // the roads' lines are drawn below their scale; names of boroughs only with the names' layer
             roads_shown: u8::from(!core.density_tab && core.roads.is_some() && core.cam.scale < labels::ROADS_BELOW) | if names { core.signals.roads_shown.get_untracked() & 2 } else { 0 },
+            satellite: !core.density_tab && core.sat && (core.stats.underlay.wide || core.stats.underlay.tiles > 0),
         })
     }
 
@@ -2909,6 +3058,160 @@ impl MapHandle {
         });
     }
 
+    // ------------------------------------------------------------ the satellite image under the map
+
+    /// Switch the satellite image under the map of dots on or off. Its files
+    /// are fetched the first time it is switched on, not before.
+    pub fn set_satellite(&self, on: bool) {
+        let signals = {
+            let mut core = self.0.core.borrow_mut();
+            if core.sat == on {
+                return;
+            }
+            core.sat = on;
+            core.dirty = true;
+            if !on {
+                core.tell_underlay();
+            }
+            core.signals
+        };
+        if signals.satellite.get_untracked() != on {
+            signals.satellite.set(on);
+        }
+        if on {
+            self.ensure_underlay();
+            self.request_tiles();
+        }
+        self.request_frame();
+        self.schedule_address();
+    }
+
+    /// With the satellite image: the app's own water over it, or the image's
+    /// own water (`?satwater=image`, for comparing the two).
+    pub fn set_underlay_water(&self, water: gl::Water) {
+        let mut core = self.0.core.borrow_mut();
+        core.sat_water = water;
+        core.dirty = true;
+    }
+
+    /// Other scales for the fade of the satellite image (`?satfade=`, for comparing).
+    pub fn set_underlay_fade(&self, fade: underlay::Fade) {
+        let mut core = self.0.core.borrow_mut();
+        core.sat_fade = fade;
+        if let Some(layer) = core.renderer.as_mut().and_then(|r| r.underlay.as_mut()) {
+            layer.fade = fade;
+        }
+        core.dirty = true;
+    }
+
+    /// Fetch the satellite image's description and its 40 m image and hand
+    /// them to the graphics card: once, and only if the image is switched on
+    /// and the map of dots is the tab shown.
+    pub fn ensure_underlay(&self) {
+        {
+            let mut core = self.0.core.borrow_mut();
+            if !core.sat || core.density_tab || !core.active || core.underlay_requested || core.renderer.is_none() {
+                return;
+            }
+            core.underlay_requested = true;
+        }
+        let handle = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let result: Result<(String, [f64; 3]), String> = async {
+                let t0 = now_ms();
+                let meta: underlay::Meta = crate::data::loader::fetch_json(underlay::META).await?;
+                let t1 = now_ms();
+                let image = load_image(&meta.wide_path()).await?;
+                let t2 = now_ms();
+                let credit = meta.credit.clone();
+                let mut guard = handle.0.core.borrow_mut();
+                let core = &mut *guard;
+                let r = core.renderer.as_mut().ok_or("no WebGL 2 context")?;
+                let mut layer = UnderlayLayer::new(&r.gl, meta)?;
+                layer.fade = core.sat_fade;
+                layer.set_wide(&r.gl, &image)?;
+                r.gl.finish();
+                r.underlay = Some(layer);
+                Ok((credit, [t1 - t0, t2 - t1, now_ms() - t2]))
+            }
+            .await;
+            match result {
+                Ok((credit, ms)) => {
+                    let signals = handle.0.core.borrow().signals;
+                    signals.sat_credit.set(Some(credit));
+                    handle.note(format!("satellite image: its description in {:.0} ms, the 40 m image fetched and decoded in {:.0} ms, to the graphics card in {:.0} ms", ms[0], ms[1], ms[2]));
+                    handle.0.core.borrow_mut().start_script_if_ready();
+                    handle.request_tiles();
+                    handle.touch();
+                }
+                Err(e) => {
+                    // the image cannot be shown: the switch goes back to off
+                    web_sys::console::warn_1(&JsValue::from_str(&format!("the satellite image: {e}")));
+                    let signals = {
+                        let mut core = handle.0.core.borrow_mut();
+                        core.underlay_requested = false;
+                        core.sat = false;
+                        core.dirty = true;
+                        core.tell_underlay();
+                        core.signals
+                    };
+                    signals.satellite.set(false);
+                    handle.request_frame();
+                    handle.schedule_address();
+                }
+            }
+        });
+    }
+
+    /// Fetch the 20 m tiles of the view as it is that are not on the
+    /// graphics card yet: called when the camera has come to rest (with the
+    /// names), and only inside the tiles' range of scales. Nothing is
+    /// cancelled: a tile asked for arrives, waits for its frame (two are
+    /// handed to the graphics card a frame), and the cache drops the tiles
+    /// drawn longest ago.
+    pub fn request_tiles(&self) {
+        let wanted: Vec<(u32, u32, String)> = {
+            let mut guard = self.0.core.borrow_mut();
+            let core = &mut *guard;
+            if !core.sat || core.density_tab || !core.active || !core.sat_fade.tiles_wanted(core.cam.scale) {
+                return;
+            }
+            let view = core.cam.view(&core.vp);
+            let Some(layer) = core.renderer.as_ref().and_then(|r| r.underlay.as_ref()).filter(|l| l.has_wide()) else {
+                return;
+            };
+            let wanted: Vec<(u32, u32, String)> = layer
+                .meta
+                .visible_tiles(&view)
+                .into_iter()
+                .filter(|&(c, r)| !layer.has_tile(c, r) && !core.tiles_in_flight.contains(&(c, r)))
+                .map(|(c, r)| (c, r, layer.meta.tile_path(c, r)))
+                .collect();
+            for (c, r, _) in &wanted {
+                core.tiles_in_flight.push((*c, *r));
+            }
+            wanted
+        };
+        for (col, row, path) in wanted {
+            let handle = self.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let image = load_image(&path).await;
+                {
+                    // a tile that has arrived waits for its frame: a few are handed to the graphics card a frame
+                    let mut core = handle.0.core.borrow_mut();
+                    match image {
+                        Ok(image) => core.tiles_arrived.push((col, row, image)),
+                        Err(e) => {
+                            core.tiles_in_flight.retain(|t| *t != (col, row));
+                            web_sys::console::warn_1(&JsValue::from_str(&e));
+                        }
+                    }
+                }
+                handle.touch();
+            });
+        }
+    }
+
     // ------------------------------------------------------------ the roads and the names
 
     /// Fetch `roads.json` (once): the roads' lines go to the graphics card,
@@ -3019,6 +3322,8 @@ impl MapHandle {
             self.schedule_labels();
             return;
         }
+        // the camera rests: the satellite image's tiles of this view, if it is switched on
+        self.request_tiles();
         let (signals, shown) = {
             let mut guard = self.0.core.borrow_mut();
             let core = &mut *guard;
@@ -3134,6 +3439,16 @@ impl MapHandle {
             self.schedule_labels();
         }
     }
+}
+
+/// An image of the page's own origin, fetched and decoded (off the page's
+/// thread where the browser can).
+async fn load_image(path: &str) -> Result<web_sys::HtmlImageElement, String> {
+    let image = web_sys::HtmlImageElement::new().map_err(|_| "cannot create an image".to_string())?;
+    image.set_decoding("async");
+    image.set_src(path);
+    wasm_bindgen_futures::JsFuture::from(image.decode()).await.map_err(|_| format!("{path}: the image could not be loaded"))?;
+    Ok(image)
 }
 
 /// The type of a name on the canvas of the names: the page's own fonts; the
