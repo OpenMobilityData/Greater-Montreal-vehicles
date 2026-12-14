@@ -44,9 +44,9 @@
     <!-- wasm-opt must be told the WebAssembly features the Rust compiler uses by default -->
     
 <script type="module">
-import init, * as bindings from '/greater-montreal-vehicles-a7d2df77a0beaf06.js';
+import init, * as bindings from '/greater-montreal-vehicles-fb6606c768ca380f.js';
 
-const wasm = await init({ module_or_path: '/greater-montreal-vehicles-ad291609be2dc6d5_bg.wasm' });
+const wasm = await init({ module_or_path: '/greater-montreal-vehicles-39e2309697734790_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -55,7 +55,7 @@ window.wasmBindings = bindings;
 dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
 
 </script>
-<link rel="modulepreload" href="/greater-montreal-vehicles-a7d2df77a0beaf06.js" crossorigin="anonymous" integrity="sha384-eu36T+QdtKcM3qe9kN7I29sPZr1NgnfJvcZ//YgUqIcMDvNYN0e1n76DH7dFL4aX"><link rel="preload" href="/greater-montreal-vehicles-ad291609be2dc6d5_bg.wasm" crossorigin="anonymous" integrity="sha384-rAKCgTdEgnRW/TDg3+MPtZLS90gi4gNsc//TpIuMNNK5/Jm72ZxPvWsnwVl6j7ob" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="/greater-montreal-vehicles-fb6606c768ca380f.js" crossorigin="anonymous" integrity="sha384-onttaVsUfbedJE7GPsHm5cpx0ZBfXgZyv57heqG0pDGM9p8Ll5BVOfJ/hlS/FcU4"><link rel="preload" href="/greater-montreal-vehicles-39e2309697734790_bg.wasm" crossorigin="anonymous" integrity="sha384-OdhMYSYt+qbcR2v86ayHyiT06MXw7fmX9JMwzOQ2NMLu+Lv96/B3BAItGShk2C7m" as="fetch" type="application/wasm"></head>
 <body>
     <noscript>
         <p lang="en">This page draws a map with JavaScript and WebGL 2. Method page: <a href="https://github.com/OpenMobilityData/Quebec-vehicle-registrations/tree/main/video-cars-in-greater-montreal-1899-2025">Cars in Greater Montréal, 1899–2025</a></p>
