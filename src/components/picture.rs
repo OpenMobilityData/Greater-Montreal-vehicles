@@ -18,8 +18,10 @@
 //! under the view, with the legend's lines.
 //!
 //! The clipboard exists only on a secure page (https, or localhost): where
-//! it is missing the copy button is shown disabled, with the reason as its
-//! title, and the save button works.
+//! it is missing the copy button is shown as unavailable (greyed, with
+//! `aria-disabled`), with the reason as its title; a click or a tap on it
+//! shows the reason for a few seconds in a line under the buttons (a title is
+//! not seen on a phone), and the save button works.
 
 use std::time::Duration;
 
@@ -120,8 +122,22 @@ pub fn ViewTools() -> impl IntoView {
     let can_copy = clipboard(state.params.with_value(|p| p.insecure));
     // after a click on « Copy image »: whether the copy was made, for a moment
     let copied = RwSignal::new(None::<bool>);
+    // after a click on the copy button where a picture cannot be copied: the reason shows for a few seconds
+    let why_not = RwSignal::new(false);
+    let why_not_shown = StoredValue::new(0u32);
     let on_copy = move |_| {
         if can_copy != Clipboard::Available {
+            let turn = why_not_shown.get_value() + 1;
+            why_not_shown.set_value(turn);
+            why_not.set(true);
+            set_timeout(
+                move || {
+                    if why_not_shown.get_value() == turn {
+                        why_not.set(false);
+                    }
+                },
+                Duration::from_millis(4000),
+            );
             return;
         }
         if let Some(picture) = take_picture(state) {
@@ -150,6 +166,10 @@ pub fn ViewTools() -> impl IntoView {
     view! {
         <Show when=move || state.webgl.get()>
             <div id="gmv-tools" class="tools" role="group" aria-label=move || t().tools_label>
+                // first in the group: with the rows wrapping upward it is the line under the buttons
+                <Show when=move || why_not.get()>
+                    <p class="tools-note" role="status"><span>{copy_title}</span></p>
+                </Show>
                 <Show when=density>
                     <button
                         class="tool first-view"
@@ -182,7 +202,14 @@ pub fn ViewTools() -> impl IntoView {
                         <span>{move || t().satellite_switch}</span>
                     </button>
                 </Show>
-                <button class="tool copy-image" type="button" disabled=can_copy != Clipboard::Available title=copy_title on:click=on_copy>
+                <button
+                    class="tool copy-image"
+                    class:unavailable=can_copy != Clipboard::Available
+                    type="button"
+                    aria-disabled=if can_copy != Clipboard::Available { "true" } else { "false" }
+                    title=copy_title
+                    on:click=on_copy
+                >
                     <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
                         <path d="M9 8.5h10v11H9zM5 15.5V4.5h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
                     </svg>

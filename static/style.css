@@ -598,12 +598,34 @@ dd {
     left: 13px;
 }
 
-.tool:disabled {
+.tool:disabled,
+.tool.unavailable {
     color: #8a8a8a;
     cursor: default;
 }
 
-.tool:not(:disabled):hover {
+/* why a picture cannot be copied here: shown for a few seconds after a click on the greyed button */
+.tools-note {
+    flex: 0 0 100%;
+    margin: 0;
+    text-align: right;
+    font-size: 11.5px;
+    line-height: 1.25;
+    color: var(--dark);
+    /* over the box of the time's markers, which lies under the buttons in a wide window */
+    position: relative;
+    z-index: 4;
+}
+
+.tools-note span {
+    display: inline-block;
+    padding: 4px 8px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.95);
+}
+
+.tool:not(:disabled):not(.unavailable):hover {
     background: #ffffff;
     border-color: #9a9a9a;
 }

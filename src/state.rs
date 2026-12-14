@@ -137,10 +137,6 @@ pub struct Params {
     /// image's own water shows in place of the app's white water. For
     /// comparing the two.
     pub sat_water_image: bool,
-    /// `?satfade=OUT,FULL`: other scales for the fade of the satellite image
-    /// (metres a pixel: none at OUT and closer, whole at FULL and wider). For
-    /// comparing.
-    pub sat_fade: Option<crate::map::underlay::Fade>,
     /// `?satveil=0–1`: another strength for the veil drawn over the satellite
     /// image outside the 82 (0: none). For comparing.
     pub sat_veil: Option<f64>,
@@ -155,7 +151,6 @@ impl Params {
                 "fps" => p.fps = value == "1",
                 "insecure" => p.insecure = value == "1",
                 "satwater" => p.sat_water_image = value == "image",
-                "satfade" => p.sat_fade = crate::map::underlay::Fade::parse(value),
                 "satveil" => p.sat_veil = value.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)),
                 "test" => {
                     p.test = match value {
@@ -366,10 +361,12 @@ mod tests {
     #[test]
     fn the_query_options() {
         let p = Params::parse("?seed=1&fps=1");
-        assert_eq!(p, Params { seed: Some(1), fps: true, test: None, insecure: false, sat_water_image: false, sat_fade: None, sat_veil: None });
+        assert_eq!(p, Params { seed: Some(1), fps: true, test: None, insecure: false, sat_water_image: false, sat_veil: None });
         assert_eq!(Params::parse("?satveil=0.35").sat_veil, Some(0.35));
         assert_eq!((Params::parse("?satveil=0").sat_veil, Params::parse("?satveil=1").sat_veil), (Some(0.0), Some(1.0)));
         assert!(Params::parse("?satveil=1.5").sat_veil.is_none() && Params::parse("?satveil=-0.1").sat_veil.is_none() && Params::parse("?satveil=x").sat_veil.is_none() && Params::parse("?satveil=NaN").sat_veil.is_none());
+        // the fade of the satellite image is gone: its old option is read as nothing
+        assert_eq!(Params::parse("?satfade=5,7"), Params::default());
         assert!(Params::parse("?satwater=image").sat_water_image);
         assert!(!Params::parse("?satwater=plain").sat_water_image);
         assert!(Params::parse("?insecure=1").insecure);

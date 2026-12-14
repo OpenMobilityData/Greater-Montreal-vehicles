@@ -6,14 +6,18 @@
 //! `TILES_BELOW` metres a pixel and closer the tiles of 512 pixels at 20 m
 //! that the view shows are fetched, when the camera rests, and drawn over it.
 //! The files hold the image already lightened toward white: the shader only
-//! places it, feathers it at the edge of its rectangle and fades it out
-//! between `FADE_FULL_AT` and `FADE_OUT_AT` metres a pixel (closer than that
-//! an image at 20 m a pixel is a blur). It is drawn over the ground's fills and under the
+//! places it and feathers it at the edge of its rectangle. It is drawn at
+//! every scale, from the widest view to the closest: closer than 20 m a
+//! pixel the tiles are enlarged with linear filtering (a soft ground, never
+//! blocks), and within `SEAM_M` metres of a tile's edge the tile gives way
+//! to the 40 m image, which is one piece: enlarged tiles would otherwise show
+//! a step where two of them meet (each is filtered on its own). It is drawn
+//! over the ground's fills and under the
 //! lines, the roads, the autoroutes and the dots; where there is no image the
 //! ground keeps its own colours.
 //!
 //! The first part of this file has no web dependency (what the file says,
-//! which tiles a view shows, the fade): it is tested natively.
+//! which tiles a view shows, the rule of the scales): it is tested natively.
 
 use serde::Deserialize;
 use web_sys::{HtmlImageElement, WebGlProgram, WebGlTexture, WebGlUniformLocation, WebGlVertexArrayObject};
@@ -28,14 +32,13 @@ pub const META: &str = "data/underlay/underlay.json";
 
 /// The 20 m tiles are fetched and drawn from this many metres a CSS pixel and closer.
 pub const TILES_BELOW: f64 = 30.0;
-/// The underlay is drawn in full at this scale and wider…
-pub const FADE_FULL_AT: f64 = 5.0;
-/// …and not at all at this scale and closer (a 20 m image shown at 3 m a
-/// pixel is a blur of patches: seen on stills).
-pub const FADE_OUT_AT: f64 = 3.5;
 /// The image fades into the ground's own colours over this many metres
 /// inside the edge of its rectangle.
 pub const FEATHER_M: f64 = 2500.0;
+/// A tile gives way to the 40 m image over this many metres inside its own
+/// edge (from half a pixel of the tile, where its own filtering stops), so
+/// that two enlarged tiles meet without a step.
+pub const SEAM_M: f64 = 60.0;
 /// With the image on, what lies outside the 82 is veiled with the ground's
 /// own « outside » colour at this opacity, so that the territory stays
 /// distinct (the address can give another for comparing: `?satveil=0–1`).
@@ -43,46 +46,16 @@ pub const VEIL: f64 = 0.5;
 /// At least this many tiles are kept on the graphics card (more when a view shows more).
 pub const TILE_CACHE: usize = 48;
 
-/// The opacity of the underlay at a scale (metres a CSS pixel): 1 at
-/// `FADE_FULL_AT` and wider, 0 at `FADE_OUT_AT` and closer, smooth between.
-pub fn fade(scale: f64) -> f64 {
-    FADE.at(scale)
+/// The opacity of the underlay at a scale (metres a CSS pixel): 1 at every
+/// scale. (Until December 14, 2026 it faded out between 5 and 3.5 m a pixel.)
+pub fn opacity(_scale: f64) -> f64 {
+    1.0
 }
 
-/// Whether the 20 m tiles are wanted at a scale: inside their range, and
-/// while the underlay shows at all.
+/// Whether the 20 m tiles are wanted at a scale: from `TILES_BELOW` metres a
+/// pixel to the closest view.
 pub fn tiles_wanted(scale: f64) -> bool {
-    FADE.tiles_wanted(scale)
-}
-
-/// The two scales of the fade. The app's own are `FADE`; the address can give
-/// others for comparing (`?satfade=OUT,FULL`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Fade {
-    /// No underlay at this scale and closer.
-    pub out_at: f64,
-    /// The whole underlay at this scale and wider.
-    pub full_at: f64,
-}
-
-pub const FADE: Fade = Fade { out_at: FADE_OUT_AT, full_at: FADE_FULL_AT };
-
-impl Fade {
-    /// Two scales from the address, if they make a fade (0 < out < full, below the tiles' scale).
-    pub fn parse(text: &str) -> Option<Fade> {
-        let (a, b) = text.split_once(',')?;
-        let (out_at, full_at) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
-        (out_at > 0.0 && full_at > out_at && full_at < TILES_BELOW).then_some(Fade { out_at, full_at })
-    }
-
-    pub fn at(&self, scale: f64) -> f64 {
-        let t = ((scale - self.out_at) / (self.full_at - self.out_at)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    }
-
-    pub fn tiles_wanted(&self, scale: f64) -> bool {
-        scale <= TILES_BELOW && scale > self.out_at
-    }
+    scale <= TILES_BELOW
 }
 
 /// `underlay.json`, as far as the app reads it.
@@ -242,6 +215,10 @@ void main() {
 const FRAGMENT: &str = r#"#version 300 es
 precision highp float;
 uniform sampler2D u_image;
+// the 40 m image of the whole rectangle, and for a tile: its size in metres,
+// half a pixel of it and the width of its seam in metres (0: the quad is the 40 m image itself)
+uniform sampler2D u_wide;
+uniform vec4 u_tile;
 // the size of the whole rectangle in metres, the width of the feather, the opacity
 uniform vec2 u_whole;
 uniform float u_feather;
@@ -253,7 +230,16 @@ void main() {
     // metres to the nearest edge of the whole rectangle
     float d = min(min(v_m.x, u_whole.x - v_m.x), min(v_m.y, u_whole.y - v_m.y));
     float f = clamp(d / u_feather, 0.0, 1.0);
-    o_colour = vec4(texture(u_image, v_uv).rgb, u_alpha * f * f * (3.0 - 2.0 * f));
+    vec3 c = texture(u_image, v_uv).rgb;
+    if (u_tile.w > 0.0) {
+        // metres to the nearest edge of the tile: near it the 40 m image, which has no seam
+        vec2 e = min(v_uv, 1.0 - v_uv) * u_tile.xy;
+        float t = smoothstep(u_tile.z, u_tile.w, min(e.x, e.y));
+        if (t < 1.0) {
+            c = mix(texture(u_wide, v_m / u_whole).rgb, c, t);
+        }
+    }
+    o_colour = vec4(c, u_alpha * f * f * (3.0 - 2.0 * f));
 }
 "#;
 
@@ -289,12 +275,12 @@ pub struct UnderlayLayer {
     u_feather: Option<WebGlUniformLocation>,
     u_alpha: Option<WebGlUniformLocation>,
     u_image: Option<WebGlUniformLocation>,
+    u_wide: Option<WebGlUniformLocation>,
+    u_tile: Option<WebGlUniformLocation>,
     wide: Option<WebGlTexture>,
     /// The tiles on the graphics card: a few dozen at most, looked up in order.
     tiles: Vec<Tile>,
     frame: u64,
-    /// The scales of the fade (the app's own, unless the address gave others).
-    pub fade: Fade,
 }
 
 impl UnderlayLayer {
@@ -319,13 +305,14 @@ impl UnderlayLayer {
             u_feather: u("u_feather"),
             u_alpha: u("u_alpha"),
             u_image: u("u_image"),
+            u_wide: u("u_wide"),
+            u_tile: u("u_tile"),
             program,
             vao,
             meta,
             wide: None,
             tiles: Vec::new(),
             frame: 0,
-            fade: FADE,
         })
     }
 
@@ -391,7 +378,8 @@ impl UnderlayLayer {
         Ok(())
     }
 
-    fn quad(&self, gl: &Gl, place: &Place, texture: &WebGlTexture) {
+    /// `seam`: for a tile, half a pixel of it and the width of its seam, in metres.
+    fn quad(&self, gl: &Gl, place: &Place, texture: &WebGlTexture, seam: Option<(f64, f64)>) {
         let (ox, oy) = to_world(place.west, place.north);
         let (ex, ey) = to_world(place.west + place.width, place.north);
         let (sx, sy) = to_world(place.west, place.north - place.height);
@@ -399,6 +387,8 @@ impl UnderlayLayer {
         gl.uniform2f(self.u_east.as_ref(), (ex - ox) as f32, (ey - oy) as f32);
         gl.uniform2f(self.u_south.as_ref(), (sx - ox) as f32, (sy - oy) as f32);
         gl.uniform4f(self.u_within.as_ref(), (place.west - self.meta.rectangle[0]) as f32, (self.meta.rectangle[3] - place.north) as f32, place.width as f32, place.height as f32);
+        let (half, width) = seam.unwrap_or((0.0, 0.0));
+        gl.uniform4f(self.u_tile.as_ref(), place.width as f32, place.height as f32, half as f32, width as f32);
         gl.bind_texture(Gl::TEXTURE_2D, Some(texture));
         gl.draw_arrays(Gl::TRIANGLES, 0, 6);
     }
@@ -407,7 +397,7 @@ impl UnderlayLayer {
     /// scale: the 20 m tiles of the view that are on the graphics card, over
     /// the 40 m image where one of them is not there yet. Blending must be on.
     pub fn draw(&mut self, gl: &Gl, centre: [f32; 2], k: [f32; 2], view: &Bounds, scale: f64) -> UnderlayStats {
-        let alpha = self.fade.at(scale) as f32;
+        let alpha = opacity(scale) as f32;
         let mut stats = UnderlayStats { alpha, ..UnderlayStats::default() };
         let Some(wide) = &self.wide else {
             return stats;
@@ -416,12 +406,17 @@ impl UnderlayLayer {
             return stats;
         }
         self.frame += 1;
-        let visible = if self.fade.tiles_wanted(scale) { self.meta.visible_tiles(view) } else { Vec::new() };
+        let visible = if tiles_wanted(scale) { self.meta.visible_tiles(view) } else { Vec::new() };
         stats.missing = visible.iter().filter(|k| !self.has_tile(k.0, k.1)).count() as u32;
         gl.use_program(Some(&self.program));
         gl.bind_vertex_array(Some(&self.vao));
         gl.active_texture(Gl::TEXTURE0);
         gl.uniform1i(self.u_image.as_ref(), 0);
+        // the 40 m image stays on the second unit, for the tiles' seams
+        gl.uniform1i(self.u_wide.as_ref(), 1);
+        gl.active_texture(Gl::TEXTURE1);
+        gl.bind_texture(Gl::TEXTURE_2D, Some(wide));
+        gl.active_texture(Gl::TEXTURE0);
         gl.uniform2f(self.u_centre.as_ref(), centre[0], centre[1]);
         gl.uniform2f(self.u_k.as_ref(), k[0], k[1]);
         let (w, h) = self.meta.size();
@@ -430,10 +425,11 @@ impl UnderlayLayer {
         gl.uniform1f(self.u_alpha.as_ref(), alpha);
         // the 40 m image, unless the tiles of the view hide all of it
         if visible.is_empty() || stats.missing > 0 {
-            self.quad(gl, &self.meta.whole(), wide);
+            self.quad(gl, &self.meta.whole(), wide, None);
             stats.wide = true;
         }
         let frame = self.frame;
+        let seam = Some((self.meta.t20.metres_per_pixel / 2.0, SEAM_M));
         for i in 0..self.tiles.len() {
             if !visible.contains(&self.tiles[i].key) {
                 continue;
@@ -441,11 +437,14 @@ impl UnderlayLayer {
             self.tiles[i].used = frame;
             let tile = &self.tiles[i];
             if let Some(place) = self.meta.tile_place(tile.key.0, tile.key.1) {
-                self.quad(gl, &place, &tile.texture);
+                self.quad(gl, &place, &tile.texture, seam);
                 stats.tiles += 1;
             }
         }
         gl.bind_texture(Gl::TEXTURE_2D, None);
+        gl.active_texture(Gl::TEXTURE1);
+        gl.bind_texture(Gl::TEXTURE_2D, None);
+        gl.active_texture(Gl::TEXTURE0);
         stats
     }
 }
@@ -462,29 +461,37 @@ mod tests {
     }
 
     #[test]
-    fn the_fade_as_a_function_of_scale() {
-        // full at 5 m a pixel and wider, nothing at 3.5 and closer, never rising on the way in
-        assert_eq!((FADE_FULL_AT, FADE_OUT_AT), (5.0, 3.5));
-        for s in [5.0, 5.5, 7.0, 12.0, 30.0, 110.0, 290.0] {
-            assert_eq!(fade(s), 1.0, "{s}");
+    fn the_image_shows_at_every_scale() {
+        // whole from the widest view to the closest: no fade
+        for s in [290.0, 110.0, 30.0, 12.0, 7.0, 5.0, 4.25, 3.5, 3.0, 1.77, 1.0, 0.1] {
+            assert_eq!(opacity(s), 1.0, "{s}");
         }
-        for s in [3.5, 3.49, 3.0, 1.77] {
-            assert_eq!(fade(s), 0.0, "{s}");
+        let mut s = 400.0;
+        while s > 0.5 {
+            assert_eq!(opacity(s), 1.0, "{s}");
+            s *= 0.97;
         }
-        assert!((fade(4.25) - 0.5).abs() < 1e-12);
-        let mut last = 0.0;
-        for i in 0..=200 {
-            let f = fade(3.5 + 1.5 * i as f64 / 200.0);
-            assert!(f >= last && (0.0..=1.0).contains(&f));
-            last = f;
+    }
+
+    #[test]
+    fn the_tiles_are_wanted_at_every_scale_closer_than_their_start() {
+        assert_eq!(TILES_BELOW, 30.0);
+        assert!(!tiles_wanted(30.01) && !tiles_wanted(110.0) && !tiles_wanted(290.0));
+        for s in [30.0, 20.0, 10.0, 5.0, 4.25, 3.51, 3.5, 3.0, 1.77, 1.0, 0.1] {
+            assert!(tiles_wanted(s), "{s}");
         }
-        // the tiles: from 30 m a pixel and closer, and only while the underlay shows
-        assert!(!tiles_wanted(30.01) && tiles_wanted(30.0) && tiles_wanted(3.51) && !tiles_wanted(3.5) && !tiles_wanted(1.77));
-        assert!(FADE_OUT_AT < FADE_FULL_AT && FADE_FULL_AT < TILES_BELOW);
-        // other scales from the address, for comparing
-        assert_eq!(Fade::parse("3,4.5"), Some(Fade { out_at: 3.0, full_at: 4.5 }));
-        assert_eq!(Fade::parse("0.1,0.2").map(|f| (f.at(1.77), f.tiles_wanted(1.77))), Some((1.0, true)));
-        assert!(Fade::parse("7,5").is_none() && Fade::parse("5").is_none() && Fade::parse("5,40").is_none() && Fade::parse("a,b").is_none());
+        let mut s = 30.0;
+        while s > 0.5 {
+            assert!(tiles_wanted(s), "{s}");
+            s *= 0.97;
+        }
+        // the closest view of a phone and of a desktop window shows a tile, or the few that meet there
+        let m = meta();
+        let (cx, cy) = to_world(297_822.0, 5_041_878.0);
+        for (w, h) in [(1568.0, 756.0), (390.0, 844.0)] {
+            let n = m.visible_tiles(&Camera { cx, cy, scale: 1.77 }.view(&Viewport::new(w, h, 1.0))).len();
+            assert!((1..=4).contains(&n), "{n}");
+        }
     }
 
     #[test]
@@ -515,6 +522,8 @@ mod tests {
                 }
             }
         }
+        // a tile's seam is wider than half a pixel of the tile and of the 40 m image, and a small part of a tile
+        assert!(SEAM_M > m.t20.metres_per_pixel / 2.0 && SEAM_M > m.u40.metres_per_pixel && SEAM_M < 0.01 * m.t20.tile_pixels as f64 * m.t20.metres_per_pixel);
         // the feather stays outside the 82
         assert!(FEATHER_M <= 4900.0);
         assert_eq!(m.tile_path(3, 7), format!("data/underlay/{}", m.t20.name.replace("{col}", "3").replace("{row}", "7")));

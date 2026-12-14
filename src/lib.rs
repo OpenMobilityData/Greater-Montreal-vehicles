@@ -314,9 +314,6 @@ pub fn App() -> impl IntoView {
     if params.sat_water_image {
         map.set_underlay_water(map::gl::Water::Image);
     }
-    if let Some(fade) = params.sat_fade {
-        map.set_underlay_fade(fade);
-    }
     if let Some(veil) = params.sat_veil {
         map.set_underlay_veil(veil);
     }

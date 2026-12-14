@@ -274,7 +274,7 @@ impl Renderer {
         let mut under = UnderlayStats::default();
         match (f.underlay, &mut self.underlay) {
             // the satellite image: over the land's fill (and over the water's, or under it), under everything else
-            (Some(water), Some(layer)) if layer.has_wide() && layer.fade.at(f.cam.scale) > 0.0 => {
+            (Some(water), Some(layer)) if layer.has_wide() => {
                 let view = f.cam.view(&f.vp);
                 // the land's fill also marks the territory of the 82, for the veil outside it
                 self.basemap.draw_land(gl, f.cam.scale, centre, k);

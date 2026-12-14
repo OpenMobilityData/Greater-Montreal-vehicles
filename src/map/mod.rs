@@ -435,8 +435,6 @@ struct MapCore {
     sat: bool,
     /// With it: the app's own water over the image, or the image's.
     sat_water: gl::Water,
-    /// The scales of its fade (the app's own, unless the address gave others).
-    sat_fade: underlay::Fade,
     /// The opacity of the veil over the satellite image outside the 82.
     sat_veil: f64,
     /// Its description and its 40 m image were asked for.
@@ -939,7 +937,7 @@ impl MapCore {
             "on": self.sat, "ready": self.underlay_ready(), "wide_drawn": stats.wide, "tiles_drawn": stats.tiles, "tiles_missing": stats.missing,
             "alpha": stats.alpha, "tiles_loaded": loaded, "tiles_in_flight": self.tiles_in_flight.len(), "scale": self.cam.scale,
             "water": if self.sat_water == gl::Water::Image { "image" } else { "plain" }, "frames": self.underlay_frames.get(),
-            "fade": [self.sat_fade.out_at, self.sat_fade.full_at], "tiles_below": underlay::TILES_BELOW, "veil": self.sat_veil,
+            "tiles_below": underlay::TILES_BELOW, "veil": self.sat_veil,
         });
         set_global("gmvUnderlay", &JsValue::from_str(&json.to_string()));
     }
@@ -956,7 +954,7 @@ impl MapCore {
                 continue;
             };
             if let Some(layer) = &mut r.underlay {
-                let keep = if layer.fade.tiles_wanted(scale) { layer.meta.visible_tiles(&view) } else { Vec::new() };
+                let keep = if underlay::tiles_wanted(scale) { layer.meta.visible_tiles(&view) } else { Vec::new() };
                 if let Err(e) = layer.set_tile(&r.gl, col, row, &image, &keep) {
                     web_sys::console::warn_1(&JsValue::from_str(&format!("a tile of the satellite image: {e}")));
                 }
@@ -1664,7 +1662,6 @@ impl MapHandle {
             label_widths: std::collections::HashMap::new(),
             sat: fragment.sat,
             sat_water: gl::Water::default(),
-            sat_fade: underlay::FADE,
             sat_veil: underlay::VEIL,
             underlay_requested: false,
             tiles_in_flight: Vec::new(),
@@ -3105,16 +3102,6 @@ impl MapHandle {
         core.dirty = true;
     }
 
-    /// Other scales for the fade of the satellite image (`?satfade=`, for comparing).
-    pub fn set_underlay_fade(&self, fade: underlay::Fade) {
-        let mut core = self.0.core.borrow_mut();
-        core.sat_fade = fade;
-        if let Some(layer) = core.renderer.as_mut().and_then(|r| r.underlay.as_mut()) {
-            layer.fade = fade;
-        }
-        core.dirty = true;
-    }
-
     /// Fetch the satellite image's description and its 40 m image and hand
     /// them to the graphics card: once, and only if the image is switched on
     /// and the map of dots is the tab shown.
@@ -3139,7 +3126,6 @@ impl MapHandle {
                 let core = &mut *guard;
                 let r = core.renderer.as_mut().ok_or("no WebGL 2 context")?;
                 let mut layer = UnderlayLayer::new(&r.gl, meta)?;
-                layer.fade = core.sat_fade;
                 layer.set_wide(&r.gl, &image)?;
                 r.gl.finish();
                 r.underlay = Some(layer);
@@ -3184,7 +3170,7 @@ impl MapHandle {
         let wanted: Vec<(u32, u32, String)> = {
             let mut guard = self.0.core.borrow_mut();
             let core = &mut *guard;
-            if !core.sat || core.density_tab || !core.active || !core.sat_fade.tiles_wanted(core.cam.scale) {
+            if !core.sat || core.density_tab || !core.active || !underlay::tiles_wanted(core.cam.scale) {
                 return;
             }
             let view = core.cam.view(&core.vp);
