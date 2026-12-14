@@ -128,9 +128,9 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
                 };
                 h.push_str("<tr>");
                 if i == 0 {
-                    let _ = write!(h, "<th rowspan=\"{}\" scope=\"rowgroup\">{}</th>", rows.len(), esc(&s.territory));
+                    let _ = write!(h, "<th rowspan=\"{}\" scope=\"rowgroup\">{}</th>", rows.len(), esc(&t.d(&s.territory)));
                 }
-                let _ = write!(h, "<td>{}</td><td class=\"num\">{n}</td><td>{}</td></tr>", esc(status), esc(drawn));
+                let _ = write!(h, "<td>{}</td><td class=\"num\">{n}</td><td>{}</td></tr>", esc(&t.d(status)), esc(drawn));
             }
         }
         h.push_str("</tbody></table>");
@@ -162,7 +162,7 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
         for name in &v.fuel.class_order {
             if let Some(class) = v.fuel.classes.get(name) {
                 let colour = if class.colour.len() == 7 && class.colour.starts_with('#') && class.colour[1..].chars().all(|c| c.is_ascii_hexdigit()) { class.colour.as_str() } else { "" };
-                let _ = write!(h, "<li><span class=\"swatch\" style=\"background-color:{colour}\"></span>{}</li>", esc(&class.legend));
+                let _ = write!(h, "<li><span class=\"swatch\" style=\"background-color:{colour}\"></span>{}</li>", esc(&t.d(&class.legend)));
             }
         }
         h.push_str("</ul>");
@@ -171,7 +171,7 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
     if let Some(v) = values {
         let _ = write!(h, "<table class=\"method-table\"><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>", esc(m.col_period), esc(m.col_gives), esc(m.col_line));
         for p in &v.fuel.periods {
-            let _ = write!(h, "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td></tr>", esc(&p.years), esc(&p.what_gives_the_counts), esc(&p.line_on_the_frame));
+            let _ = write!(h, "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td></tr>", esc(&p.years), esc(&t.d(&p.what_gives_the_counts)), esc(&t.d(&p.line_on_the_frame)));
         }
         h.push_str("</tbody></table>");
     }
@@ -180,7 +180,7 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
     // ---- after 2025
     open_section(&mut h, "model", m.model_h);
     if let Some(v) = values {
-        let _ = write!(h, "<p class=\"method-fixed\">{}</p>", esc(&v.model_after_2025.fixed_line));
+        let _ = write!(h, "<p class=\"method-fixed\">{}</p>", esc(&t.d(&v.model_after_2025.fixed_line)));
     }
     paragraphs(&mut h, &m.model[..4]);
     if let Some(v) = values {
@@ -204,7 +204,7 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
     if let Some(hw) = highways {
         let _ = write!(h, "<p>{} {}</p><ul class=\"method-list\">", hw.pieces.len(), esc(m.roads_pieces));
         for (status, n) in pieces_by_status(hw) {
-            let _ = write!(h, "<li>« {} »: {n}</li>", esc(&status));
+            let _ = write!(h, "<li>{}</li>", esc(&t.set(format!("« {} »{} {n}", t.d(&status), t.colon))));
         }
         h.push_str("</ul>");
         let realigned = hw.pieces.iter().filter(|p| p.flag.is_some()).count();
@@ -232,19 +232,19 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
     // the credits the file of the roads and of the place names carries, once it is loaded (the rows' class
     // is not « credit »: that one is the line of credits over the map, which is set at the foot of the canvas)
     if let Some((roads, boroughs)) = credit {
-        let _ = write!(h, "<tr class=\"credit-row\"><td>{}</td><td>{}</td></tr>", esc(m.src_road_names), esc(roads));
+        let _ = write!(h, "<tr class=\"credit-row\"><td>{}</td><td>{}</td></tr>", esc(m.src_road_names), esc(&t.d(roads)));
         let _ = write!(h, "<tr class=\"credit-row\"><td>{}</td><td>{}</td></tr>", esc(m.src_borough_names), esc(boroughs));
     }
     h.push_str("</tbody></table>");
     if let Some(v) = values {
-        let _ = write!(h, "<h3>{}</h3><p>{}. {}</p>", esc(m.tables_h), esc(&v.source_repository), esc(m.tables_own));
+        let _ = write!(h, "<h3>{}</h3><p>{}. {}</p>", esc(m.tables_h), esc(&t.d(&v.source_repository)), esc(m.tables_own));
         let _ = write!(h, "<table class=\"method-table paths\"><thead><tr><th>{}</th><th>{}</th></tr></thead><tbody>", esc(m.col_figures), esc(m.col_table));
         let mut row = |figures: String, path: &str| {
             let _ = write!(h, "<tr><td>{}</td><td class=\"path\">{}</td></tr>", esc(&figures), esc(path));
         };
         for part in PARTS {
             if let Some(s) = v.part_series(part) {
-                row(format!("{}: {}", m.fig_values, s.territory), &s.source);
+                row(format!("{}{} {}", m.fig_values, t.colon, t.d(&s.territory)), &s.source);
             }
         }
         row(m.fig_municipal.to_string(), &v.by_municipality.source);
@@ -252,7 +252,7 @@ pub fn method_html(t: &T, values: Option<&Values>, highways: Option<&Highways>, 
         row(m.fig_fuel_part.to_string(), &v.fuel.by_part_source);
         row(m.fig_model.to_string(), &v.model_after_2025.dots_in_the_picture.source);
         for s in &v.per_1000_residents.series {
-            row(format!("{}: {} · {}", m.fig_rates, s.territory, s.residents), &s.source);
+            row(format!("{}{} {} · {}", m.fig_rates, t.colon, t.d(&s.territory), t.d(&s.residents)), &s.source);
         }
         if let Some(hw) = highways {
             row(m.fig_roads.to_string(), &hw.sources.table);
@@ -381,6 +381,86 @@ mod tests {
         let bare = method_html(&EN, None, None, None, None, Lang::En);
         assert!(bare.contains(EN.m.dots_not_on_land) && !bare.contains("<table class=\"method-table paths\""));
         println!("method view: {} characters of HTML; version stamp {BUILD_STAMP}", html.len());
+    }
+
+    /// The method view in French: every text of the data files that it shows is the file's own
+    /// French (the key `fr` of each file), typeset; no English text of the files is left but
+    /// those the files give no French for; the numbers are written the French way.
+    #[test]
+    fn the_method_view_in_french() {
+        use crate::i18n::{fr, register_data_texts, typeset_fr, NNBSP};
+        let (v, hw, mk): (Values, Highways, Markers) = (data("values.json"), data("highways.json"), data("markers.json"));
+        let roads: crate::data::types::Roads = data("roads.json");
+        for texts in [&v.fr, &hw.fr, &roads.fr] {
+            register_data_texts(texts);
+        }
+        let credit = (roads.credit.roads.clone(), roads.credit.boroughs.clone());
+        let t = fr();
+        let html = method_html(t, Some(&v), Some(&hw), Some(&mk), Some(&credit), Lang::Fr);
+        // every text of values.json that the view shows: its French is there, its English is not
+        let mut shown: Vec<&str> = vec![&v.source_repository, &v.model_after_2025.fixed_line];
+        for part in PARTS {
+            let s = v.part_series(part).unwrap();
+            shown.push(&s.territory);
+            shown.extend(s.status.iter().map(String::as_str));
+        }
+        shown.extend(v.fuel.classes.values().map(|c| c.legend.as_str()));
+        shown.extend(v.fuel.periods.iter().flat_map(|p| [p.what_gives_the_counts.as_str(), p.line_on_the_frame.as_str()]));
+        shown.extend(v.per_1000_residents.series.iter().flat_map(|s| [s.territory.as_str(), s.residents.as_str()]));
+        shown.extend(hw.pieces.iter().map(|p| p.status.as_str()));
+        shown.push(&credit.0);
+        shown.sort();
+        shown.dedup();
+        for english in &shown {
+            let french = v.fr.get(*english).or_else(|| hw.fr.get(*english)).or_else(|| roads.fr.get(*english)).unwrap_or_else(|| panic!("no French for « {english} »"));
+            assert!(html.contains(&esc(&typeset_fr(french))), "the French of « {english} » is not in the view");
+            // (« Laval » is the same word in both languages)
+            assert!(french == *english || !html.contains(&format!(">{}<", esc(english))), "« {english} » is still in English");
+        }
+        // the numbers, the French way; the sentence with its four numbers
+        assert!(html.contains(&format!("14{NNBSP}568")) && html.contains(&format!("2{NNBSP}562{NNBSP}510")) && !html.contains("14,568"));
+        assert!(html.contains(&format!("313 des 2{NNBSP}577{NNBSP}078 points de la fin de 2025")));
+        // a status of the pieces between guillemets, with its number
+        let (status, n) = &pieces_by_status(&hw)[0];
+        assert!(html.contains(&esc(&format!("«{NNBSP}{}{NNBSP}»{NNBSP}: {n}", typeset_fr(&hw.fr[status])))), "{status}");
+        // the note of the markers, the City's title (already French), the terms kept in English
+        assert!(html.contains(&mk.note.fr) && html.contains(&esc(&credit.1)) && html.contains("Legal Notice on the use of Copernicus Sentinel Data and Service Information"));
+        // French punctuation everywhere in what is read: no ordinary space before ; ? ! » or after «
+        let mut text = String::new();
+        let mut in_tag = false;
+        for ch in html.chars() {
+            match ch {
+                '<' => {
+                    in_tag = true;
+                    text.push('\n');
+                }
+                '>' => in_tag = false,
+                _ if !in_tag => text.push(ch),
+                _ => {}
+            }
+        }
+        for line in text.lines().filter(|l| !l.is_empty()) {
+            let chars: Vec<char> = line.chars().collect();
+            for (i, c) in chars.iter().enumerate() {
+                if i > 0 && matches!(c, ';' | '?' | '!' | '»' | '%') {
+                    assert!(chars[i - 1] != ' ' && chars[i - 1] != '\u{a0}', "« {line} »");
+                }
+                if *c == '«' {
+                    assert_eq!(chars.get(i + 1), Some(&NNBSP), "« {line} »");
+                }
+                // a colon after a space (the paths of the tables write « file: columns », without one)
+                if i > 0 && *c == ':' && chars[i - 1] == ' ' {
+                    panic!("an ordinary space before a colon: « {line} »");
+                }
+            }
+        }
+        for id in SECTIONS {
+            assert!(html.contains(&format!("id=\"m-{id}\"")), "{id}");
+        }
+        // the same view in English is the view of before: nothing French in it
+        let english = method_html(&EN, Some(&v), Some(&hw), Some(&mk), Some(&credit), Lang::En);
+        assert!(!english.contains(NNBSP) && english.contains("« Répertoire, read on the page »: 75") && english.contains("the values by year: the ring"));
+        println!("method view in French: {} characters of HTML; {} texts of the data files checked", html.len(), shown.len());
     }
 
     /// The sentence of the method view on the fuel classes: « the dots take

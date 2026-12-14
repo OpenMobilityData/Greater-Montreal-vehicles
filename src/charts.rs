@@ -165,7 +165,7 @@ fn part_colour(part: &str) -> &'static str {
 fn part_points(years: &[i32], s: &PartSeries, t: &T) -> Vec<Point> {
     points_of(years.iter().zip(&s.values).zip(&s.status).map(|((&year, &v), status)| {
         // a status the rule does not know is drawn as the least certain
-        (year, Some((v as f64, status_kind(status).unwrap_or(LineKind::Dotted), group_digits(v, t.thousands), status.clone())))
+        (year, Some((v as f64, status_kind(status).unwrap_or(LineKind::Dotted), group_digits(v, t.thousands), t.d(status).into_owned())))
     }))
 }
 
@@ -194,7 +194,7 @@ pub fn long_record(v: &Values, municipality: Option<&str>, log: bool, markers: O
         .iter()
         .filter_map(|part| {
             let s = v.part_series(part)?;
-            Some(Series { label: s.territory.clone(), colour: part_colour(part).to_string(), strong: *part == "all82", points: part_points(years, s, t) })
+            Some(Series { label: t.d(&s.territory).into_owned(), colour: part_colour(part).to_string(), strong: *part == "all82", points: part_points(years, s, t) })
         })
         .collect();
     if let Some(m) = municipality.and_then(|code| v.municipality(code)) {
@@ -227,7 +227,7 @@ pub fn long_record(v: &Values, municipality: Option<&str>, log: bool, markers: O
 pub fn percent_text(share: f64, t: &T) -> String {
     let p = share * 100.0;
     let text = if p >= 0.1 { format!("{p:.2}") } else { format!("{p:.3}") };
-    format!("{}\u{a0}%", text.replace('.', t.decimal))
+    format!("{}{}", text.replace('.', t.decimal), t.percent)
 }
 
 /// (b) The fuel classes of a part: hybrid and battery-electric vehicles as
@@ -247,11 +247,11 @@ pub fn fuel_shares(v: &Values, part: &str, t: &T) -> Chart {
                 let row = shares.get(i).copied().flatten().zip(vehicles.get(i).copied());
                 (year, row.map(|(share, n)| (share * 100.0, LineKind::Solid, percent_text(share, t), group_digits(n.round() as i64, t.thousands))))
             }));
-            series.push(Series { label: class.legend.clone(), colour: class.colour.clone(), strong: false, points });
+            series.push(Series { label: t.d(&class.legend).into_owned(), colour: class.colour.clone(), strong: false, points });
         }
     }
-    let bands = v.fuel.periods.iter().map(|p| Band { from: p.from, to: p.to, label: p.years.clone(), text: p.line_on_the_frame.clone() }).collect();
-    let year_notes = years.iter().filter_map(|&y| v.fuel_line(y).map(|line| (y, line.to_string()))).collect();
+    let bands = v.fuel.periods.iter().map(|p| Band { from: p.from, to: p.to, label: p.years.clone(), text: t.d(&p.line_on_the_frame).into_owned() }).collect();
+    let year_notes = years.iter().filter_map(|&y| v.fuel_line(y).map(|line| (y, t.d(line).into_owned()))).collect();
     Chart {
         series,
         first_year: years.first().copied().unwrap_or(2011),
@@ -299,7 +299,7 @@ pub fn rates(v: &Values, index: usize, t: &T) -> Option<Chart> {
         for (&year, value) in s.years.iter().zip(&s.columns[name]) {
             if let Some(x) = value {
                 let text = if x.fract() == 0.0 { group_digits(*x as i64, t.thousands) } else { format!("{x:?}").replace('.', t.decimal) };
-                year_notes.push((year, format!("{}: {text}", column_label(name))));
+                year_notes.push((year, format!("{}{} {text}", column_label(name), t.colon)));
             }
         }
     }
@@ -329,7 +329,7 @@ pub fn model(v: &Values, log: bool, t: &T) -> Chart {
     let by_class = [&d.remaining_other, &d.remaining_hybrid, &d.remaining_bev];
     for (name, values) in v.fuel.class_order.iter().zip(by_class) {
         if let Some(class) = v.fuel.classes.get(name) {
-            series.push(line(class.legend.clone(), class.colour.clone(), false, values));
+            series.push(line(t.d(&class.legend).into_owned(), class.colour.clone(), false, values));
         }
     }
     Chart {
@@ -469,7 +469,7 @@ impl Chart {
             text.trim_end_matches('0').trim_end_matches('.').replace('.', t.decimal)
         };
         match self.axis {
-            Axis::Percent => format!("{}\u{a0}%", decimal(value)),
+            Axis::Percent => format!("{}{}", decimal(value), t.percent),
             Axis::Rate => decimal(value),
             Axis::Count => {
                 if top < 10_000.0 {
@@ -799,6 +799,43 @@ mod tests {
     use super::*;
     use crate::i18n::EN;
     use std::path::PathBuf;
+
+    /// The charts in French: the names of the territories and of the classes, the statuses of the
+    /// read-out and the lines of the periods are the file's own French; the numbers, the percentages
+    /// and the axis are written the French way; the drawing itself is the English one.
+    #[test]
+    fn the_charts_in_french() {
+        use crate::i18n::{fr, register_data_texts, NNBSP};
+        let v = values();
+        register_data_texts(&v.fr);
+        let t = fr();
+        let (a_fr, a_en) = (long_record(&v, None, false, None, Lang::Fr), long_record(&v, None, false, None, Lang::En));
+        assert_eq!(a_fr.series.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["les 82 ensemble", "l'île de Montréal", "Laval", "la couronne"]);
+        let l = Layout::WIDE;
+        let h = a_fr.hover(&l, 1958).unwrap();
+        assert_eq!((h.rows[0].value.as_str(), h.rows[0].detail.as_str()), (format!("441{NNBSP}461").as_str(), "estimation d'après des nombres publiés pour un territoire plus vaste"));
+        // the same points, the same styles: only the words differ
+        for (f, e) in a_fr.series.iter().zip(&a_en.series) {
+            assert!(f.points.iter().zip(&e.points).all(|(p, q)| (p.year, p.y, p.kind, p.joins) == (q.year, q.y, q.kind, q.joins)));
+        }
+        let (top, _) = a_fr.y_ticks();
+        assert_eq!((a_fr.tick_label(500_000.0, top, t), a_fr.tick_label(2_500_000.0, top, t)), (format!("500{NNBSP}k"), format!("2,5{NNBSP}M")));
+        assert_eq!((a_en.tick_label(500_000.0, top, &EN), a_en.tick_label(2_500_000.0, top, &EN)), ("500K".to_string(), "2.5M".to_string()));
+        let b = fuel_shares(&v, "all82", t);
+        assert_eq!(b.series.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["hybrides (y compris rechargeables)", "électriques à batterie"]);
+        let h = b.hover(&l, 2025).unwrap();
+        assert_eq!(h.rows.iter().map(|r| (r.value.clone(), r.detail.clone())).collect::<Vec<_>>(), vec![(format!("5,68{NNBSP}%"), format!("146{NNBSP}309")), (format!("5,89{NNBSP}%"), format!("151{NNBSP}805"))]);
+        assert_eq!(h.notes, [format!("carburant{NNBSP}: publié par région{NNBSP}; par municipalité, répartition de 2024 ajustée aux nombres régionaux publiés de 2025")]);
+        let (top, _) = b.y_ticks();
+        assert_eq!(b.tick_label(top, top, t), format!("6{NNBSP}%"));
+        let c = rates(&v, 0, t).unwrap();
+        assert_eq!(c.series[0].label, "Tous les véhicules");
+        assert!(c.series.iter().all(|s| s.points.iter().all(|p| !p.value.contains('.'))));
+        assert_eq!(rate_label("automobiles_light_trucks_personal_use_per_1000", t), "Automobiles et camions légers, promenade (usage personnel)");
+        let d = model(&v, false, t);
+        assert_eq!(d.series.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["points sur la carte selon le modèle", "essence, diésel et autres", "hybrides (y compris rechargeables)", "électriques à batterie"]);
+        assert_eq!(a_fr.svg_body(&l, t).replace(&format!("{NNBSP}k"), "K").replace(&format!("{NNBSP}M"), "M").replace(',', "."), a_en.svg_body(&l, &EN));
+    }
 
     fn data_file(name: &str) -> Vec<u8> {
         let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "static", "data", name].iter().collect();

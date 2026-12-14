@@ -8,6 +8,11 @@ stays a whole number; any other number is the table's decimal number.
 
     python prep/prep_values.py --qvr PATH/TO/Quebec-vehicle-registrations
 
+The last key of the file, « fr », gives the French of the texts that the app shows (the names of the territories,
+what is counted, the statuses, the status lines, the names and lines of the fuel classes, the model's fixed line,
+the notes on the rates, the sentence on the paths): the English text → its French, copied from the public table
+prep/sources/texts_fr.csv. Nothing else in the file depends on it.
+
 The structure of the file written is described in prep/FORMAT.md. Signed « OpenMobilityData MTL ».
 """
 import argparse
@@ -17,6 +22,8 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+
+import textslib
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
@@ -261,6 +268,20 @@ def per_1000(qvr, hist):
             "series": out}
 
 
+def shown_texts(doc):
+    """The texts of the file that the app shows to a reader (a path, a column name or a code is not one)."""
+    by, fuel, per = doc["by_year"], doc["fuel"], doc["per_1000_residents"]
+    out = list(doc["territories"].values()) + [s["territory"] for s in per["series"]] + [by["what_short"]]
+    for part in TERRITORIES:
+        out += by[part]["status"]
+    out += by["status_wording"]["wording"]
+    out += [fuel["classes"][c]["legend"] for c in fuel["class_order"]] + [fuel["before_2011_note"]]
+    out += [p["line_on_the_frame"] for p in fuel["periods"]] + [p["what_gives_the_counts"] for p in fuel["periods"]]
+    out += [doc["model_after_2025"]["fixed_line"], per["what"], per["note"]] + [s["residents"] for s in per["series"]]
+    out += [doc["source_repository"]]
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--qvr", required=True, type=Path, help="a clone of the public repository Quebec-vehicle-registrations")
@@ -284,6 +305,8 @@ def main():
         "model_after_2025": model_block(qvr, md),
         "per_1000_residents": per_1000(qvr, hist),
     }
+    # the French of the texts the app shows: the last key, so that nothing before it moves
+    doc["fr"], without = textslib.french(shown_texts(doc))
     a.out.parent.mkdir(parents=True, exist_ok=True)
     s = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
     a.out.write_text(s, encoding="utf-8")
@@ -291,6 +314,7 @@ def main():
     print(f"wrote {a.out.name}: {len(s.encode('utf-8')):,} bytes; by year {len(doc['by_year']['years'])} years; "
           f"by municipality {bm['years'][0]}–{bm['years'][-1]}, municipalities with no row in some year: "
           + ("; ".join(f"{c} ({len(ys)} years)" for c, ys in bm["no_row"].items()) or "none"))
+    print(f"French (key « fr »): {len(doc['fr'])} texts; shown without French in the table: {without or 'none'}")
     return 0
 
 

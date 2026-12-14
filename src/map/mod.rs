@@ -3273,6 +3273,7 @@ impl MapHandle {
                 core.labels_cam = None;
                 core.signals
             };
+            crate::i18n::register_data_texts(&roads.fr);
             signals.credit.set(Some((roads.credit.roads.clone(), roads.credit.boroughs.clone())));
             handle.note(format!(
                 "roads and names: fetch {fetch:.0} ms, parse and prepare {parse:.0} ms, upload {:.0} ms; {} roads, {} places",

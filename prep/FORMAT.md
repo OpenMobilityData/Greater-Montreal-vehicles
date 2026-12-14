@@ -54,6 +54,22 @@ point before it.
 exterior (counter-clockwise, with `y` to the north), the others are its holes (clockwise). So
 `polygons[p][r]` is the delta-encoded ring `r` of polygon `p`. To fill, use the even-odd rule or the ring order.
 
+**French: the key `fr`.** `values.json`, `highways.json` and `roads.json` each end with a key `fr`: one object whose
+keys are English texts of that file, exactly as the file writes them, and whose values are their French:
+
+    "fr": {"the ring": "la couronne", "published count": "nombre publié", …}
+
+It is the LAST key of each of the three files, and nothing before it depends on it: a file less its key `fr` is the
+file of before. The French is copied from the public table `prep/sources/texts_fr.csv` (columns `where`, `en`, `fr`),
+word for word; a data program stops if a text it lists as shown is not a row of that table. `fr` holds the texts the
+app shows to a reader, and only those: each section below says which. A sentence for a reader of the file (`what`,
+`…_note`, `encoding`, `rules`), a path, a column name, a status code and a proper name are not in it. A text shown
+whose row of the table has an empty `fr` (no French approved yet) is not in it either: the app shows that text as the
+file gives it. To show a text in French, look it up in `fr` and fall back to the text itself. The French is written
+with ordinary spaces before « : », « ; », « ? », « ! » and inside guillemets, and with straight apostrophes; the app
+sets the narrow no-break space (U+202F) there when it shows it. (`markers.json` carries its French differently, as
+`en` / `fr` pairs: section 2.)
+
 ## 1. `values.json` (from `prep_values.py`)
 
 Every number and every status string is copied from a table or a page of the public repository
@@ -179,6 +195,15 @@ Each series is one public table, all its columns under their own names. Two are 
 ages; aged 14 and over) and two for the municipality of Montréal. There is none for Laval, the ring or the 82
 together.
 
+### 1.6 `fr`: the French of the texts shown
+
+The last key (section 0). Its keys are: the four names of `territories` and « the municipality of Montréal » (the
+`territory` of every object that has one); `by_year.what_short`; every distinct value of the four `status` arrays
+of `by_year` and of `by_year.status_wording.wording`; the `legend` of each fuel class; `fuel.before_2011_note`; the
+`line_on_the_frame` and the `what_gives_the_counts` of each period; `model_after_2025.fixed_line`;
+`per_1000_residents.what` and `.note`; each distinct `residents`; `source_repository`. 41 texts. Not in it: `what`,
+the `rule` and `note` of `by_year.ring_rule`, `strip_line`, the status codes of `fuel.status`, every `source`.
+
 ## 2. `markers.json` (from `prep_markers.py`)
 
 ```
@@ -231,6 +256,11 @@ The strings are approved texts of the video: show them unchanged, with the note.
   It is **not** the length of `lines` (both carriageways are drawn). To state the length of the network at a date,
   add `length_km` over the pieces shown.
 - `lines` are simplified with a tolerance of 3 m.
+
+**`fr`** (the last key, section 0): the French of every distinct `status`, `flag` and `year_source` of the pieces,
+but for a `year_source` that the table leaves without French (one today: a press citation that quotes a French
+newspaper), which is shown as it is. 24 texts. The names of `sections` are the Répertoire's own words, in French, and
+are not in it.
 
 ## 4. `outlines.json` (coarse, first load) and `outlines_fine.json` (from `prep_outlines.py`)
 
@@ -347,6 +377,9 @@ wherever the borough names are.
   polygon (the polygon less the water of `outlines.json`). It is inside the polygon in both outline files and in no
   water polygon of either; a borough's point is inside the borough and inside the polygon of code `66023`. The
   smallest circles: 164 m (L'Île-Dorval) among the municipalities, 742 m (Outremont) among the boroughs.
+
+**`fr`** (the last key, section 0): the French of `credit.roads`. `credit.boroughs` is the French title of the
+City's file and has no other form.
 
 ## 6. `underlay/` (from `prep_underlay.py`): the optional satellite image under the map of dots
 

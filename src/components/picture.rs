@@ -62,7 +62,7 @@ fn caption(state: AppState, snap: &Snapshot) -> Caption {
     } else {
         c.legend_title = t.one_dot_one_vehicle.to_string();
         if let Some(v) = &values {
-            let (samples, line) = fuel_legend(v, snap.year, state.playing.get_untracked());
+            let (samples, line) = fuel_legend(v, snap.year, state.playing.get_untracked(), t);
             c.swatches = samples.into_iter().map(|(colour, label)| Swatch { colour, label, square: false }).collect();
             c.notes.extend(line);
         }
@@ -70,6 +70,7 @@ fn caption(state: AppState, snap: &Snapshot) -> Caption {
         c.scale_bar = Some((snap.bar.px, bar_words(snap.bar.metres, t)));
         // the credits of what is drawn in the picture, as the data file gives them
         if let Some((roads, boroughs)) = state.credit.get_untracked() {
+            let roads = t.d(&roads).into_owned();
             c.credits = match (snap.roads_shown & 1 != 0, snap.roads_shown & 2 != 0) {
                 (true, true) => Some(format!("{roads} · {boroughs}")),
                 (true, false) => Some(roads),

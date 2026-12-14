@@ -55,11 +55,41 @@ def compare_column(series, rows, column, where, kind=expect_number):
 def squeeze(s):
     return re.sub(r"\s+", " ", s).strip()
 
+def french_table(path):
+    """The public table of French texts, read here with the test's own code: the English text -> its French."""
+    import csv as _csv
+    with open(path, encoding="utf-8", newline="") as f:
+        rows = list(_csv.DictReader(f))
+    assert rows and list(rows[0]) == ["where", "en", "fr"]
+    assert len({r["en"] for r in rows}) == len(rows), "an English text is given twice in the table"
+    return {r["en"]: r["fr"] for r in rows}
+
+
+def check_french(doc, shown, table, allowed_without=()):
+    """Every English text shown has its French in the file's key « fr », equal to the table's; nothing else is there."""
+    fr = doc["fr"]
+    assert list(doc)[-1] == "fr", "« fr » is not the last key of the file"
+    shown = list(dict.fromkeys(shown))
+    assert all(type(k) is str and type(v) is str and v != "" for k, v in fr.items())
+    without = [t for t in shown if t not in fr]
+    for t in without:
+        assert t in table and table[t] == "", f"a text shown has no French in the file: « {t} »"
+    assert sorted(without) == sorted(allowed_without), f"texts shown without French: {without}"
+    extra = [k for k in fr if k not in shown]
+    assert not extra, f"« fr » holds texts the app does not show: {extra}"
+    for en, french in fr.items():
+        assert table.get(en) == french, f"the French of « {en} » is not the table's"
+    # French punctuation as the table writes it: a space before : ; ? ! and inside guillemets (the app sets the narrow no-break space there)
+    for french in fr.values():
+        assert not re.search(r"\S[;?!»]|«\S|\S:(\s|$)|\d%", french), f"spacing: « {french} »"
+    return len(fr), without
+
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qvr", required=True, type=Path, help="a clone of the public repository Quebec-vehicle-registrations")
     ap.add_argument("--values", type=Path, default=REPO / "static" / "data" / "values.json")
+    ap.add_argument("--texts-fr", type=Path, default=REPO / "prep" / "sources" / "texts_fr.csv")
     a = ap.parse_args()
     qvr = a.qvr.expanduser()
     doc = json.loads(a.values.read_text(encoding="utf-8"))
@@ -250,6 +280,18 @@ def main():
         rel = re.split(r"[:,]", s)[0]
         assert (qvr / rel).is_file(), f"a source names a file that is not in the public repository: {rel}"
     passed("every « source » and « method_page » names a file that exists in the public repository", len(src))
+
+    # ---- the French of the texts the app shows (key « fr »)
+    by, fuel, per = doc["by_year"], doc["fuel"], doc["per_1000_residents"]
+    shown = ([doc["territories"][k] for k in ("island", "laval", "ring", "all82")] + [s["territory"] for s in per["series"]] + [by["what_short"]]
+             + [st for k in ("island", "laval", "ring", "all82") for st in by[k]["status"]] + by["status_wording"]["wording"]
+             + [fuel["classes"][c]["legend"] for c in fuel["class_order"]] + [fuel["before_2011_note"]]
+             + [p[k] for p in fuel["periods"] for k in ("line_on_the_frame", "what_gives_the_counts")]
+             + [doc["model_after_2025"]["fixed_line"], per["what"], per["note"]] + [s["residents"] for s in per["series"]] + [doc["source_repository"]]
+             + [doc["model_after_2025"]["territory"]] + [fuel["by_part"][k]["territory"] for k in fuel["by_part"]] + [by[k]["territory"] for k in ("island", "laval", "ring", "all82")])
+    n_fr, _ = check_french(doc, shown, french_table(a.texts_fr))
+    passed("French: every text the app shows (territories, what is counted, statuses, status lines, fuel classes and lines, the model's fixed line, "
+           "the notes on the rates, the sentence on the paths) has its French in « fr », the last key, equal to prep/sources/texts_fr.csv; nothing else is there", n_fr)
 
     print(f"{N['checks']} checks passed, 0 failed; {N['cells']:,} cells compared in all")
     return 0

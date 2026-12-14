@@ -42,8 +42,8 @@ pub fn header_texts(v: &Values, year: i32, model: ModelStatus, density: bool, t:
             ModelStatus::Off | ModelStatus::Failed => number(v.total(year)),
         }
     };
-    let count_label = if in_model { format!("{} · {}", t.model_count_label, v.model_after_2025.territory) } else { format!("{} · {}", v.by_year.what_short, v.territories.all82) };
-    let status = if in_model { v.model_after_2025.fixed_line.clone() } else { v.status_line(year).map(str::to_string).unwrap_or_default() };
+    let count_label = if in_model { format!("{} · {}", t.model_count_label, t.d(&v.model_after_2025.territory)) } else { format!("{} · {}", t.d(&v.by_year.what_short), t.d(&v.territories.all82)) };
+    let status = if in_model { t.d(&v.model_after_2025.fixed_line).into_owned() } else { v.status_line(year).map(|line| t.d(line).into_owned()).unwrap_or_default() };
     HeaderTexts { year, count, count_label, status }
 }
 
@@ -75,10 +75,11 @@ pub fn Header() -> impl IntoView {
             .values
             .get()
             .map(|v| {
+                let t = t();
                 if in_model() {
-                    format!("{} · {}", t().model_count_label, v.model_after_2025.territory)
+                    format!("{} · {}", t.model_count_label, t.d(&v.model_after_2025.territory))
                 } else {
-                    format!("{} · {}", v.by_year.what_short, v.territories.all82)
+                    format!("{} · {}", t.d(&v.by_year.what_short), t.d(&v.territories.all82))
                 }
             })
             .unwrap_or_default()
@@ -88,10 +89,11 @@ pub fn Header() -> impl IntoView {
             .values
             .get()
             .and_then(|v| {
+                let t = t();
                 if in_model() {
-                    Some(v.model_after_2025.fixed_line.clone())
+                    Some(t.d(&v.model_after_2025.fixed_line).into_owned())
                 } else {
-                    v.status_line(year()).map(str::to_string)
+                    v.status_line(year()).map(|line| t.d(line).into_owned())
                 }
             })
             .unwrap_or_default()

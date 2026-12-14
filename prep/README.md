@@ -15,6 +15,7 @@ argument. Replace the placeholders in capitals below with your own paths.
 |---|---|---|
 | `QVR` | a clone of the repository OpenMobilityData/Quebec-vehicle-registrations (the tables and method pages of the videos) | public (GitHub) |
 | `prep/sources/markers_windows_v6.csv`, `markers_windows_v6_fr.csv` | the video's 39 markers with their windows, English and French | in this repository (copies of the video's own tables) |
+| `prep/sources/texts_fr.csv` | the French of the texts of the data files that the app shows: where the text is, the English text exactly as the file writes it, its French (empty where none is approved yet: the app then shows the text as it is) | in this repository |
 | `prep/sources/highway_sections_public.csv` | the public table of the 98 autoroute pieces with their opening years and sources | in this repository. It is the public form of a working table that is not published; it is made outside this repository and is not edited here |
 | `HIGHWAY_LINES` | GeoParquet of the same 98 pieces with their lines (EPSG:32188), cut from OpenStreetMap ways | not in a repository; derived from OpenStreetMap (© OpenStreetMap contributors, ODbL) |
 | `MUNICIPALITIES` | GeoParquet of the 82 municipal polygons (EPSG:32188; columns `muni_code`, `muni_name`, `part`, `geometry`) | not in a repository; made from a public file: Statistics Canada, 2021 Census boundary files, census subdivisions (digital boundary file `lcsd000a21a_e`), the 82 kept by code |
@@ -47,6 +48,10 @@ python prep/prep_underlay.py --tci TCI_1 TCI_2
 | `prep_underlay.py` | `static/data/underlay/`: `underlay.json`, `u40.webp`, `t20/<col>_<row>.webp` | the optional satellite image under the map of dots: the two images warped to EPSG:32188 at 10 m (cubic; where they overlap, the first one given), cut to the 82 plus 5 km, averaged to 40 m (one image) and to 20 m (110 tiles of 512 pixels), lightened 70 % toward white, written as WebP. It stops if a pixel of the rectangle lies outside every image. It runs after `prep_outlines.py`, whose fine file gives the bounds. About a minute, about 1 GB of memory; nothing is written but the folder. |
 | `prep_underlay.py --sizes-only` | nothing | prints what the 40 m image and the 20 m tiles would weigh as JPEG and as WebP at a few qualities, lightened and not |
 
+`prep_values.py`, `prep_highways.py` and `prep_roads.py` end their file with a key `fr`, the French of the texts the
+app shows (`FORMAT.md`, section 0), copied from `prep/sources/texts_fr.csv` through `textslib.py`. Each stops if a
+text it lists as shown is not a row of that table. Nothing else in the three files depends on the table.
+
 Options: `--out` (or `--out-dir`) on every program; `--table`, `--tolerance` (`prep_highways.py`); `--coarse-tolerance`,
 `--fine-tolerance`, `--margin-km` (`prep_outlines.py`); `--note-en`, `--note-fr` (`prep_markers.py`).
 `prep_roads.py`: `--data-dir`, `--out`, `--tolerance`, `--near` and `--max-angle` (the trunk ways that run along an
@@ -78,6 +83,11 @@ python prep/tests/test_underlay.py --tci TCI_1 TCI_2
 | `test_outlines.py` | 82 municipalities, 16, 1 and 65 by part; each area within 3 % (coarse) or 1 % (fine) of the original; no overlap between neighbours above 1 m²; no gap (the 82 and the outside fill the frame to within 1 m²); the territory is the union of the 82; sizes under the limits |
 | `test_roads.py` | every line decodes inside the frame; the four classes and the order; counts and km by class; `length_m` against the lines drawn; no road outside the 82 by more than the tolerance and the rounding; no trunk road along an autoroute line of `highways.json`; 82 municipal label points, each inside its own polygon and out of the water; 19 boroughs, each point inside the municipality of Montréal's polygon; ten road names found by name, and two at a known crossing; no absolute path. With `--osm`: every road name is the `name` tag of a way of the same class in the extract. With `--boroughs`: the 19 names are the City file's, and each point is inside its borough. Without them those two checks print `NOT RUN`. |
 | `test_underlay.py` | the fields of `underlay.json`, the credit and the terms' name, no absolute path; the rectangle holds the bounds of the 82 (both outline files) and 5 km around them; the 40 m image decodes at its stated size, covers the rectangle and is under 2,000,000 bytes; every tile listed exists and decodes at 512 × 512 or its stated size, the list is the whole grid, no file is unlisted, and the tiles are under 6,000,000 bytes together; the tiles averaged to 40 m are the 40 m image; no pixel of the 82's territory (nor of the rectangle) is darker than a lightened pixel can be. With `--tci`: every point of the territory's outline and the rectangle's corners lie inside an image's footprint; without it that check prints `NOT RUN`. |
+
+Each of `test_values.py`, `test_highways.py` and `test_roads.py` also checks the key `fr` with its own code: it is
+the last key; every text the app shows has its French there, equal to the table's (or the table leaves it without
+French, and the test prints which); nothing else is there; the French keeps a space before « : », « ; », « ? »,
+« ! » and inside guillemets.
 
 ## Words used
 

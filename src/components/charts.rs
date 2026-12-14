@@ -28,10 +28,11 @@ fn signature(t: &T) -> String {
     format!("{SIGNATURE} · {} {BUILD_STAMP}", t.version)
 }
 
-/// A source line before its link: « …; see » takes the link's word after a
-/// space, any other line after a middle dot.
-fn joiner(lead: &str) -> &'static str {
-    if lead.ends_with("see") {
+/// A source line before its link: a line whose words introduce the link
+/// (« …; see ») takes the link's word after a space, any other line after a
+/// middle dot. Which is which is said by the chart, not read from the words.
+fn joiner(inline: bool) -> &'static str {
+    if inline {
         " "
     } else {
         " · "
@@ -39,9 +40,14 @@ fn joiner(lead: &str) -> &'static str {
 }
 
 /// The source line of an exported picture: the line without its link to the
-/// method view (a picture has no tabs).
-fn source_for_export(lead: &str) -> String {
-    lead.strip_suffix("; see").unwrap_or(lead).to_string()
+/// method view (a picture has no tabs). A line that introduces the link
+/// loses its last clause, from the last semicolon (« …; see »), in any
+/// language.
+fn source_for_export(lead: &str, inline: bool) -> String {
+    match lead.rsplit_once(';') {
+        Some((before, _)) if inline => before.trim_end_matches([' ', '\u{a0}', crate::i18n::NNBSP]).to_string(),
+        _ => lead.to_string(),
+    }
 }
 
 fn esc(text: &str) -> String {
@@ -93,6 +99,8 @@ fn ChartCard(
     source: Signal<String>,
     /// The section of the method view the link opens.
     section: &'static str,
+    /// The source line's words introduce the link (« …; see »).
+    inline: bool,
     children: Children,
 ) -> AnyView {
     let state = expect_context::<AppState>();
@@ -174,7 +182,7 @@ fn ChartCard(
     // the source line, with its link to the method view
     let source_html = move || {
         let text = source.get();
-        format!("{}{}<button class=\"link\" type=\"button\">{}</button>", esc(&text), joiner(&text), esc(t().tab_method))
+        format!("{}{}<button class=\"link\" type=\"button\">{}</button>", esc(&text), joiner(inline), esc(t().tab_method))
     };
     let follow = move |ev: leptos::ev::MouseEvent| {
         if ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).is_some_and(|e| e.class_name() == "link") {
@@ -209,9 +217,15 @@ fn ChartCard(
             legend: legend.get_untracked(),
             styles: styles.get_untracked(),
             notes: notes.get_untracked(),
-            source: source_for_export(&lead_text),
+            source: source_for_export(&lead_text, inline),
             signature: signature(t),
         };
+        // for test drivers: the words of the exported picture
+        if let Some(window) = web_sys::window() {
+            let labels = |items: &[LegendItem]| items.iter().map(|i| i.label.clone()).collect::<Vec<_>>();
+            let words = serde_json::json!({ "title": e.title, "lead": e.lead, "legend": labels(&e.legend), "styles": labels(&e.styles), "notes": e.notes, "source": e.source, "signature": e.signature });
+            let _ = js_sys::Reflect::set(&window, &wasm_bindgen::JsValue::from_str("gmvExportWords"), &wasm_bindgen::JsValue::from_str(&words.to_string()));
+        }
         let (doc, w, h) = charts::export_svg(&c, &e, t);
         save_png(doc, w, h, format!("greater-montreal-vehicles_{id}.png"));
     };
@@ -264,7 +278,7 @@ pub fn ChartsView() -> AnyView {
         Some(v) => format!("{}, {}–{}", t().chart_a_title, v.first_year(), v.last_year()),
         None => t().chart_a_title.to_string(),
     });
-    let lead_a = Signal::derive(move || state.values.get().map(|v| vec![format!("{} {}", v.by_year.what_short, t().at_year_end)]).unwrap_or_default());
+    let lead_a = Signal::derive(move || state.values.get().map(|v| vec![format!("{} {}", t().d(&v.by_year.what_short), t().at_year_end)]).unwrap_or_default());
     let legend_a = Signal::derive(move || {
         let mut items = chart_a.with(series_legend);
         // the fifth line: the municipality, with the years of its counts
@@ -283,12 +297,15 @@ pub fn ChartsView() -> AnyView {
             .into_iter()
             .filter(|(_, words)| !words.is_empty())
             .map(|(kind, words)| {
-                let mut label = words.iter().map(|w| format!("«\u{a0}{w}\u{a0}»")).collect::<Vec<_>>().join(" · ");
+                // the file's statuses in the language of the page, each between guillemets
+                let t = t();
+                let mut label = words.iter().map(|w| format!("«\u{a0}{}\u{a0}»", t.d(w))).collect::<Vec<_>>().join(" · ");
                 if kind == LineKind::Dotted {
-                    label.push_str(": ");
-                    label.push_str(t().model_not_forecast);
+                    label.push_str(t.colon);
+                    label.push(' ');
+                    label.push_str(t.model_not_forecast);
                 }
-                LegendItem { colour: INK.to_string(), kind, label }
+                LegendItem { colour: INK.to_string(), kind, label: t.set(label) }
             })
             .collect()
     });
@@ -299,7 +316,7 @@ pub fn ChartsView() -> AnyView {
         }
         if ticks_a.get() {
             if let Some(m) = state.markers.get() {
-                notes.push(format!("| {}: {}", t().markers, m.note.text(state.lang.get())));
+                notes.push(format!("| {}{} {}", t().markers, t().colon, m.note.text(state.lang.get())));
             }
         }
         notes
@@ -311,7 +328,7 @@ pub fn ChartsView() -> AnyView {
 
     // ------------------------------------------------ (b) the fuel classes
     let part_b = RwSignal::new(0usize);
-    let parts_b = Signal::derive(move || state.values.get().map(|v| PARTS.iter().filter_map(|p| v.part_series(p).map(|s| s.territory.clone())).collect::<Vec<String>>()).unwrap_or_default());
+    let parts_b = Signal::derive(move || state.values.get().map(|v| PARTS.iter().filter_map(|p| v.part_series(p).map(|s| t().d(&s.territory).into_owned())).collect::<Vec<String>>()).unwrap_or_default());
     let chart_b = Memo::new(move |_| {
         let v = state.values.get()?;
         Some(charts::fuel_shares(&v, PARTS[part_b.get().min(PARTS.len() - 1)], t()))
@@ -325,20 +342,20 @@ pub fn ChartsView() -> AnyView {
         vec![format!("{} · {territory}", t().share_of_all)]
     });
     let notes_b = Signal::derive(move || {
-        let mut notes: Vec<String> = chart_b.with(|c| c.as_ref().map(|c| c.bands.iter().map(|b| format!("{}: {}", b.label, b.text)).collect()).unwrap_or_default());
+        let mut notes: Vec<String> = chart_b.with(|c| c.as_ref().map(|c| c.bands.iter().map(|b| format!("{}{} {}", b.label, t().colon, b.text)).collect()).unwrap_or_default());
         notes.push(t().fuel_counts_note.to_string());
         notes
     });
 
     // ------------------------------------------------ (c) per 1,000 residents
     let table_c = RwSignal::new(0usize);
-    let tables_c = Signal::derive(move || state.values.get().map(|v| v.per_1000_residents.series.iter().map(|s| format!("{} · {}", s.territory, s.residents)).collect::<Vec<_>>()).unwrap_or_default());
+    let tables_c = Signal::derive(move || state.values.get().map(|v| v.per_1000_residents.series.iter().map(|s| format!("{} · {}", t().d(&s.territory), t().d(&s.residents))).collect::<Vec<_>>()).unwrap_or_default());
     let chart_c = Memo::new(move |_| {
         let v = state.values.get()?;
         charts::rates(&v, table_c.get(), t())
     });
     let lead_c = Signal::derive(move || tables_c.get().get(table_c.get()).cloned().into_iter().collect::<Vec<_>>());
-    let notes_c = Signal::derive(move || state.values.get().map(|v| vec![v.per_1000_residents.what.clone(), v.per_1000_residents.note.clone()]).unwrap_or_default());
+    let notes_c = Signal::derive(move || state.values.get().map(|v| vec![t().d(&v.per_1000_residents.what).into_owned(), t().d(&v.per_1000_residents.note).into_owned()]).unwrap_or_default());
     let source_c = Signal::derive(move || {
         let path = state.values.get().and_then(|v| v.per_1000_residents.series.get(table_c.get()).map(|s| s.source.split(':').next().unwrap_or("").to_string())).unwrap_or_default();
         format!("{} {}, {path}", t().src_table_lead, crate::components::method::REPOSITORY)
@@ -360,7 +377,7 @@ pub fn ChartsView() -> AnyView {
         Some(charts::model(&v, log_d.get() == 1, t()))
     });
     let lead_d = Signal::derive(move || {
-        state.values.get().map(|v| vec![v.model_after_2025.fixed_line.clone(), format!("{} · {} · {}", t().model_count_label, v.model_after_2025.territory, t().at_year_end)]).unwrap_or_default()
+        state.values.get().map(|v| vec![t().d(&v.model_after_2025.fixed_line).into_owned(), format!("{} · {} · {}", t().model_count_label, t().d(&v.model_after_2025.territory), t().at_year_end)]).unwrap_or_default()
     });
     let notes_d = Signal::derive(move || {
         let Some(v) = state.values.get() else {
@@ -390,6 +407,7 @@ pub fn ChartsView() -> AnyView {
                 notes=notes_a
                 source=Signal::derive(move || t().src_counts.to_string())
                 section="status"
+                inline=true
             >
                 <Choice label=scale_label options=scales value=log_a />
                 <label class="check">
@@ -407,6 +425,7 @@ pub fn ChartsView() -> AnyView {
                 notes=notes_b
                 source=Signal::derive(move || t().src_fuel_lead.to_string())
                 section="fuel"
+                inline=true
             >
                 <Choice label=Signal::derive(move || t().part_label.to_string()) options=parts_b value=part_b />
             </ChartCard>
@@ -420,6 +439,7 @@ pub fn ChartsView() -> AnyView {
                 notes=notes_c
                 source=source_c
                 section="sources"
+                inline=false
             >
                 <select class="chart-select" aria-label=move || t().table_label on:change=pick_table inner_html=options_c></select>
             </ChartCard>
@@ -433,6 +453,7 @@ pub fn ChartsView() -> AnyView {
                 notes=notes_d
                 source=Signal::derive(move || t().src_model_lead.to_string())
                 section="model"
+                inline=true
             >
                 <Choice label=scale_label options=scales value=log_d />
             </ChartCard>

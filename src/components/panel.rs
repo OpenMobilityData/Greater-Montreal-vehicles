@@ -43,6 +43,9 @@ struct SourceLine {
     text: String,
     /// The section of the method view the link opens.
     section: &'static str,
+    /// The words end by introducing the link (« …; see »): the link's word follows after a space.
+    /// Any other line takes it after a middle dot.
+    inline: bool,
 }
 
 /// A value with what it is and where it comes from.
@@ -90,19 +93,19 @@ fn fuel_block(v: &Values, unit: Result<&str, &str>, year: i32, t: &T) -> Option<
     Some(FuelBlock {
         what: t.fuel_heading.to_string(),
         // the file's expected counts, as whole numbers
-        rows: counts.into_iter().map(|(legend, colour, n)| (colour.to_string(), legend.to_string(), group_digits(n.round() as i64, t.thousands))).collect(),
-        status: v.fuel_line(year).unwrap_or_default().to_string(),
-        source: SourceLine { text: t.src_fuel_lead.to_string(), section: "fuel" },
+        rows: counts.into_iter().map(|(legend, colour, n)| (colour.to_string(), t.d(legend).into_owned(), group_digits(n.round() as i64, t.thousands))).collect(),
+        status: t.d(v.fuel_line(year).unwrap_or_default()).into_owned(),
+        source: SourceLine { text: t.src_fuel_lead.to_string(), section: "fuel", inline: true },
     })
 }
 
 fn municipality_panel(v: &Values, code: &str, year: i32, in_model: bool, t: &T) -> Option<PanelData> {
     let m = v.municipality(code)?;
-    let territory = v.part_series(&m.part)?.territory.clone();
+    let territory = t.d(&v.part_series(&m.part)?.territory).into_owned();
     let mut d = PanelData { kind: t.municipality, title: m.name.clone(), subtitle: territory.clone(), ..Default::default() };
     if in_model {
         // the file gives no model values by municipality: nothing more is said
-        d.closing = Some(v.model_after_2025.fixed_line.clone());
+        d.closing = Some(t.d(&v.model_after_2025.fixed_line).into_owned());
         return Some(d);
     }
     match v.municipal_count(code, year) {
@@ -110,9 +113,9 @@ fn municipality_panel(v: &Values, code: &str, year: i32, in_model: bool, t: &T) 
             d.blocks.push(Block {
                 heading: format!("{} {year}", t.end_of),
                 value: group_digits(n, t.thousands),
-                what: format!("{} · {}", v.by_year.what_short, m.name),
+                what: format!("{} · {}", t.d(&v.by_year.what_short), m.name),
                 notes: Vec::new(),
-                source: SourceLine { text: municipal_source_line(year, t).to_string(), section: "sources" },
+                source: SourceLine { text: municipal_source_line(year, t).to_string(), section: "sources", inline: false },
             });
             d.fuel = fuel_block(v, Ok(code), year, t);
         }
@@ -126,9 +129,9 @@ fn municipality_panel(v: &Values, code: &str, year: i32, in_model: bool, t: &T) 
                 d.blocks.push(Block {
                     heading: format!("{territory} · {} {year}", t.end_of),
                     value: group_digits(n, t.thousands),
-                    what: format!("{} · {territory}", v.by_year.what_short),
-                    notes: vec![(t.status, status.to_string())],
-                    source: SourceLine { text: t.src_part_lead.to_string(), section: "sources" },
+                    what: format!("{} · {territory}", t.d(&v.by_year.what_short)),
+                    notes: vec![(t.status, t.d(status).into_owned())],
+                    source: SourceLine { text: t.src_part_lead.to_string(), section: "sources", inline: true },
                 });
             }
             d.fuel = fuel_block(v, Err(&m.part), year, t);
@@ -163,18 +166,19 @@ fn safe_colour(colour: &str) -> &str {
 }
 
 /// A source line as HTML: its words, then the link to the method view (a
-/// line that ends with « see » takes the link's word after a space, any
-/// other after a middle dot). The link is a button that carries the
-/// section's identifier; the panel listens for it.
+/// line whose words introduce the link, « …; see », takes the link's word
+/// after a space, any other after a middle dot). The link is a button that
+/// carries the section's identifier; the panel listens for it.
 fn source_html(line: &SourceLine, method: &str) -> String {
-    let joiner = if line.text.ends_with("see") { " " } else { " · " };
+    let joiner = if line.inline { " " } else { " · " };
     format!("<p class=\"info-note info-source\">{}{joiner}<button type=\"button\" class=\"link\" data-section=\"{}\">{}</button></p>", esc(&line.text), esc(line.section), esc(method))
 }
 
 /// The body of the panel as HTML. Every text is escaped: the panel is
 /// written in one go at each change (a year step with a panel open replaces
 /// one block of text, not forty nodes one by one).
-fn body_html(d: &PanelData, method: &str) -> String {
+fn body_html(d: &PanelData, t: &T) -> String {
+    let method = t.tab_method;
     use std::fmt::Write;
     let mut h = String::with_capacity(1024);
     if !d.title.is_empty() {
@@ -202,7 +206,7 @@ fn body_html(d: &PanelData, method: &str) -> String {
             esc(&b.what)
         );
         for (label, text) in &b.notes {
-            let _ = write!(h, "<p class=\"info-note\"><span class=\"info-label\">{}:</span> {}</p>", esc(label), esc(text));
+            let _ = write!(h, "<p class=\"info-note\"><span class=\"info-label\">{}{}</span> {}</p>", esc(label), t.colon, esc(text));
         }
         h.push_str(&source_html(&b.source, method));
         h.push_str("</section>");
@@ -245,16 +249,18 @@ pub fn SelectionPanel() -> impl IntoView {
                     rows.push((t.route_numbers, p.autoroutes.join(", ")));
                 }
                 rows.push((t.year_opened, p.year.to_string()));
-                rows.push((t.source_of_year, p.year_source.clone()));
-                rows.push((t.status, p.status.clone()));
-                Some(PanelData { kind: t.autoroute_piece, lead: p.sections.clone(), rows, closing: p.flag.clone(), ..Default::default() })
+                // the file's own French for the source of the year, the status and the note on realignment; the
+                // names of the sections are the Répertoire's own words
+                rows.push((t.source_of_year, t.d(&p.year_source).into_owned()));
+                rows.push((t.status, t.d(&p.status).into_owned()));
+                Some(PanelData { kind: t.autoroute_piece, lead: p.sections.clone(), rows, closing: p.flag.as_deref().map(|flag| t.d(flag).into_owned()), ..Default::default() })
             }
         }
     });
     let close = move |_| state.map.with_value(|map| map.select(None));
     let shown = move || data.with(|d| d.is_some());
     let kind = move || data.with(|d| d.as_ref().map(|d| d.kind).unwrap_or_default());
-    let body = move || data.with(|d| d.as_ref().map(|d| body_html(d, t().tab_method)).unwrap_or_default());
+    let body = move || data.with(|d| d.as_ref().map(|d| body_html(d, t())).unwrap_or_default());
     // a link of the body: open the method view at its section
     let follow = move |ev: leptos::ev::MouseEvent| {
         let section = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).and_then(|e| e.get_attribute("data-section"));
@@ -289,7 +295,7 @@ mod tests {
         assert_eq!(safe_colour("#1b3a6b"), "#1b3a6b");
         assert_eq!(safe_colour("red;background:url(x)"), "");
         let d = PanelData { kind: "K", title: "<script>".into(), lead: vec!["a & b".into()], ..Default::default() };
-        let html = body_html(&d, "Method");
+        let html = body_html(&d, &crate::i18n::EN);
         assert!(html.contains("&lt;script&gt;") && !html.contains("<script>") && html.contains("a &amp; b"));
     }
 
@@ -301,7 +307,7 @@ mod tests {
         let v: Values = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         // a municipal count: the short words and the unit's name; whole numbers; one short source line with its link
         let d = municipality_panel(&v, "58227", 2016, false, &EN).unwrap();
-        let html = body_html(&d, EN.tab_method);
+        let html = body_html(&d, &EN);
         println!("{html}");
         assert!(html.contains("registered motor vehicles of every kind · Longueuil"));
         assert!(html.contains("153,533") && html.contains("151,951") && html.contains("1,382") && html.contains(">201<"));
@@ -311,15 +317,42 @@ mod tests {
         // no path of a table, no technical sentence of the file
         assert!(!html.contains(".csv") && !html.contains(&v.by_municipality.what) && !html.contains(&v.fuel.what) && !html.contains("151,950.574"));
         // the later years: the files released under the Act
-        let html = body_html(&municipality_panel(&v, "58227", 2024, false, &EN).unwrap(), EN.tab_method);
+        let html = body_html(&municipality_panel(&v, "58227", 2024, false, &EN).unwrap(), &EN);
         assert!(html.contains("SAAQ, files released under the Act (03.06.34729) · <button"));
         // the value of a part: the year's status and « sources: see Method »
-        let html = body_html(&municipality_panel(&v, "58227", 1958, false, &EN).unwrap(), EN.tab_method);
+        let html = body_html(&municipality_panel(&v, "58227", 1958, false, &EN).unwrap(), &EN);
         assert!(html.contains("registered motor vehicles of every kind · the ring") && html.contains("61,649"));
         assert!(html.contains("Status:</span> estimate from published counts of a larger area"));
         assert!(html.contains("sources: see <button type=\"button\" class=\"link\" data-section=\"sources\">Method</button>") && !html.contains(".csv"));
         for block in d.blocks.iter().map(|b| b.source.section).chain(d.fuel.iter().map(|f| f.source.section)) {
             assert!(SECTIONS.contains(&block));
         }
+    }
+
+    /// The same panel in French: the file's own French for what is counted, the territory, the
+    /// status and the fuel classes; French numbers; and the link's word after the lead in the same
+    /// places as in English, whatever the lead's last word is.
+    #[test]
+    fn the_panel_in_french() {
+        use crate::i18n::{fr, register_data_texts, NNBSP};
+        use std::path::PathBuf;
+        let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "static", "data", "values.json"].iter().collect();
+        let v: Values = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        register_data_texts(&v.fr);
+        let t = fr();
+        let html = body_html(&municipality_panel(&v, "58227", 2016, false, t).unwrap(), t);
+        println!("{html}");
+        assert!(html.contains("véhicules à moteur immatriculés de toutes catégories · Longueuil"));
+        assert!(html.contains(&format!("153{NNBSP}533")) && html.contains(&format!("151{NNBSP}951")) && html.contains(&format!("1{NNBSP}382")) && html.contains(">201<"));
+        assert!(html.contains(&format!("SAAQ, véhicules en circulation{NNBSP}: données ouvertes · <button type=\"button\" class=\"link\" data-section=\"sources\">Méthode</button>")));
+        assert!(html.contains(&format!("SAAQ, champ du carburant des fichiers de véhicules{NNBSP}; voir <button type=\"button\" class=\"link\" data-section=\"fuel\">Méthode</button>")));
+        assert!(html.contains("essence, diésel et autres") && html.contains("hybrides (y compris rechargeables)") && html.contains("électriques à batterie"));
+        assert!(html.contains(&format!("carburant{NNBSP}: déduit de la marque, du modèle et de l&#39;année-modèle (non consigné avant 2017)")));
+        assert!(!html.contains("registered motor vehicles") && !html.contains("gasoline") && !html.contains("fuel:"));
+        let html = body_html(&municipality_panel(&v, "58227", 1958, false, t).unwrap(), t);
+        assert!(html.contains("véhicules à moteur immatriculés de toutes catégories · la couronne") && html.contains(&format!("61{NNBSP}649")));
+        assert!(html.contains(&format!("Statut{NNBSP}:</span> estimation d&#39;après des nombres publiés pour un territoire plus vaste")));
+        assert!(html.contains(&format!("sources{NNBSP}: voir <button type=\"button\" class=\"link\" data-section=\"sources\">Méthode</button>")));
+        assert!(html.contains(&format!("les nombres par municipalité n’existent que pour 2011–2024")) && html.contains("la couronne · fin de 1958"));
     }
 }

@@ -94,6 +94,35 @@ def farthest_outside(lines, area):
             worst = max(worst, float(shapely.distance(shapely.points(shapely.get_coordinates(part)), area).max()))
     return worst, len(out)
 
+def french_table(path):
+    """The public table of French texts, read here with the test's own code: the English text -> its French."""
+    import csv as _csv
+    with open(path, encoding="utf-8", newline="") as f:
+        rows = list(_csv.DictReader(f))
+    assert rows and list(rows[0]) == ["where", "en", "fr"]
+    assert len({r["en"] for r in rows}) == len(rows), "an English text is given twice in the table"
+    return {r["en"]: r["fr"] for r in rows}
+
+
+def check_french(doc, shown, table, allowed_without=()):
+    """Every English text shown has its French in the file's key « fr », equal to the table's; nothing else is there."""
+    fr = doc["fr"]
+    assert list(doc)[-1] == "fr", "« fr » is not the last key of the file"
+    shown = list(dict.fromkeys(shown))
+    assert all(type(k) is str and type(v) is str and v != "" for k, v in fr.items())
+    without = [t for t in shown if t not in fr]
+    for t in without:
+        assert t in table and table[t] == "", f"a text shown has no French in the file: « {t} »"
+    assert sorted(without) == sorted(allowed_without), f"texts shown without French: {without}"
+    extra = [k for k in fr if k not in shown]
+    assert not extra, f"« fr » holds texts the app does not show: {extra}"
+    for en, french in fr.items():
+        assert table.get(en) == french, f"the French of « {en} » is not the table's"
+    # French punctuation as the table writes it: a space before : ; ? ! and inside guillemets (the app sets the narrow no-break space there)
+    for french in fr.values():
+        assert not re.search(r"\S[;?!»]|«\S|\S:(\s|$)|\d%", french), f"spacing: « {french} »"
+    return len(fr), without
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -302,6 +331,9 @@ def main():
         assert bool(ABSOLUTE.search(probe)) is want, probe
     passed(f"no absolute path in the file's {len(texts):,} strings (keys included); the check itself finds three invented paths and "
            f"nothing in a relative path or in two road names")
+
+    n_fr, _ = check_french(doc, [doc["credit"]["roads"]], french_table(REPO / "prep" / "sources" / "texts_fr.csv"))
+    passed(f"French: the credit of the roads has its French in « fr », the last key, equal to prep/sources/texts_fr.csv: « {doc['fr'][doc['credit']['roads']]} »")
 
     print(f"{N['checks']} checks passed")
     return 0

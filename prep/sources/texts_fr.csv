@@ -1,0 +1,68 @@
+where,en,fr
+values.json: territories,the island of Montréal,l'île de Montréal
+values.json: territories,Laval,Laval
+values.json: territories,the ring,la couronne
+values.json: territories,the 82 together,les 82 ensemble
+values.json: per_1000_residents.series[].territory,the municipality of Montréal,la municipalité de Montréal
+values.json: by_year.what_short,registered motor vehicles of every kind,véhicules à moteur immatriculés de toutes catégories
+values.json: by_year.<part>.status,a model,un modèle
+values.json: by_year.<part>.status,count as printed,nombre tel qu'imprimé
+values.json: by_year.<part>.status,the total less Laval's part (a model): for the dots only,le total moins la part de Laval (un modèle) : pour les points seulement
+values.json: by_year.<part>.status,sum of published rows,somme des lignes publiées
+values.json: by_year.<part>.status,published count,nombre publié
+values.json: by_year.<part>.status,a model: for the dots only,un modèle : pour les points seulement
+values.json: by_year.<part>.status,interpolated or scaled (a model),interpolé ou mis à l'échelle (un modèle)
+values.json: by_year.<part>.status,estimate from published counts of a larger area,estimation d'après des nombres publiés pour un territoire plus vaste
+values.json: by_year.<part>.status,count,dénombrement
+values.json: by_year.<part>.status,interpolated value,valeur interpolée
+values.json: by_year.status_wording.wording,interpolated value (no count found in the sources read),valeur interpolée (aucun dénombrement trouvé dans les sources consultées)
+values.json: by_year.status_wording.wording,the two islands: published count; the rest: interpolated value,les deux îles : nombre publié ; le reste : valeur interpolée
+values.json: by_year.status_wording.wording,the two islands: published count; the rest: estimate from published counts of a larger area,les deux îles : nombre publié ; le reste : estimation d'après des nombres publiés pour un territoire plus vaste
+values.json: by_year.status_wording.wording,the two islands: interpolated value; the rest: estimate from published counts of a larger area,les deux îles : valeur interpolée ; le reste : estimation d'après des nombres publiés pour un territoire plus vaste
+values.json: by_year.status_wording.wording,the two islands: published count; the rest: estimate from published counts of a larger area (licences counted by issuing office),les deux îles : nombre publié ; le reste : estimation d'après des nombres publiés pour un territoire plus vaste (permis comptés par bureau de délivrance)
+values.json: by_year.status_wording.wording,the two islands: interpolated value; the rest: estimate from published counts of a larger area (licences counted by issuing office),les deux îles : valeur interpolée ; le reste : estimation d'après des nombres publiés pour un territoire plus vaste (permis comptés par bureau de délivrance)
+values.json: fuel.classes.<class>.legend,"gasoline, diesel and other","essence, diésel et autres"
+values.json: fuel.classes.<class>.legend,hybrid (incl. plug-in),hybrides (y compris rechargeables)
+values.json: fuel.classes.<class>.legend,battery-electric,électriques à batterie
+values.json: fuel.before_2011_note,no fuel is recorded or inferred before 2011,aucun carburant n'est consigné ni déduit avant 2011
+values.json: fuel.periods[].line_on_the_frame,"fuel: inferred from make, model and model year (not recorded before 2017)","carburant : déduit de la marque, du modèle et de l'année-modèle (non consigné avant 2017)"
+values.json: fuel.periods[].line_on_the_frame,fuel: as recorded by the SAAQ,carburant : tel que consigné par la SAAQ
+values.json: fuel.periods[].line_on_the_frame,"fuel: published by region; by municipality inferred, adjusted to the published regional counts","carburant : publié par région ; par municipalité, déduit puis ajusté aux nombres régionaux publiés"
+values.json: fuel.periods[].line_on_the_frame,"fuel: published by region; by municipality, the 2024 pattern adjusted to the published 2025 regional counts","carburant : publié par région ; par municipalité, répartition de 2024 ajustée aux nombres régionaux publiés de 2025"
+values.json: fuel.periods[].what_gives_the_counts,"inferred from make, model and model year (which these files carry), using the fuels recorded for the same make, model and model year in the files of 2017–2019","déduit de la marque, du modèle et de l'année-modèle (que ces fichiers contiennent), d'après les carburants consignés pour les mêmes marque, modèle et année-modèle dans les fichiers de 2017–2019"
+values.json: fuel.periods[].what_gives_the_counts,"recorded, vehicle by vehicle","consigné, véhicule par véhicule"
+values.json: fuel.periods[].what_gives_the_counts,"the SAAQ's published counts by region and fuel (tables released under the Act, file 03.06.35334); split among municipalities by inferred counts, adjusted so that each region's classes equal the published ones","les nombres publiés par la SAAQ par région et par carburant (tableaux obtenus en vertu de la Loi sur l'accès, dossier 03.06.35334) ; répartis entre les municipalités selon des nombres déduits, ajustés pour que les catégories de chaque région égalent celles qui sont publiées"
+values.json: fuel.periods[].what_gives_the_counts,"the published 2025 counts by region; split by municipality as in 2024, adjusted to each region's published change from 2024 to 2025","les nombres publiés de 2025 par région ; répartis par municipalité comme en 2024, ajustés à la variation publiée de chaque région de 2024 à 2025"
+values.json: model_after_2025.fixed_line,"A model of how long the vehicles under 40 years of age registered at the end of 2025 would stay registered if none were added, each leaving the picture at 40 at the latest: not a forecast of the fleet.","Un modèle de la durée pendant laquelle les véhicules de moins de 40 ans immatriculés à la fin de 2025 le resteraient si aucun n'était ajouté, chacun quittant la carte à 40 ans au plus tard : ce n'est pas une prévision du parc de véhicules."
+values.json: per_1000_residents.what,"registered vehicles per 1,000 residents, where a public table gives it; each series names its territory. The municipality of Montréal is one of the 16 municipalities of the island of Montréal. No public table gives a rate for Laval, for the ring or for the 82 together.","véhicules immatriculés pour 1 000 habitants, là où un tableau public en donne ; chaque série nomme son territoire. La municipalité de Montréal est l'une des 16 municipalités de l'île de Montréal. Aucun tableau public ne donne de taux pour Laval, pour la couronne ou pour les 82 ensemble."
+values.json: per_1000_residents.note,These are counts of registered vehicles over a population estimate; they are not a measure of use.,Ce sont des nombres de véhicules immatriculés rapportés à une estimation de la population ; ils ne mesurent pas l'usage.
+values.json: per_1000_residents.series[].residents,"residents of all ages, estimates of July 1","habitants de tous âges, estimations au 1er juillet"
+values.json: per_1000_residents.series[].residents,"residents aged 14 and over, estimates of July 1","habitants de 14 ans et plus, estimations au 1er juillet"
+values.json: per_1000_residents.series[].residents,census population of 2016 and of 2021,population aux recensements de 2016 et de 2021
+values.json: source_repository,OpenMobilityData/Quebec-vehicle-registrations (public); every « source » below is a path inside it,OpenMobilityData/Quebec-vehicle-registrations (public) ; chaque « source » ci-dessous est un chemin à l'intérieur de ce dépôt
+highways.json: pieces[].status,"Répertoire, read on the page","Répertoire, lu sur la page"
+highways.json: pieces[].status,"press of the day, read on the page","presse du jour, lue sur la page"
+highways.json: pieces[].status,"provisional, press check pending","provisoire, vérification dans la presse à faire"
+highways.json: pieces[].status,announced in the press of the day; the opening not checked,annoncé dans la presse du jour ; l'ouverture non vérifiée
+highways.json: pieces[].status,year of the adjoining section,année de la section voisine
+highways.json: pieces[].flag,Champlain Bridge: realigned; today's alignment drawn from the first opening,pont Champlain : tracé modifié ; le tracé d'aujourd'hui est dessiné à partir de la première ouverture
+highways.json: pieces[].flag,Île-aux-Tourtes bridge: realigned; today's alignment drawn from the first opening,pont de l'Île-aux-Tourtes : tracé modifié ; le tracé d'aujourd'hui est dessiné à partir de la première ouverture
+highways.json: pieces[].flag,Turcot interchange (within 1 km of the A-15 / route 136 meeting): realigned; today's alignment drawn from the first opening,échangeur Turcot (à moins de 1 km de la rencontre de l'A-15 et de la route 136) : tracé modifié ; le tracé d'aujourd'hui est dessiné à partir de la première ouverture
+highways.json: pieces[].flag,Île-des-Sœurs bridge: realigned; today's alignment drawn from the first opening,pont de l'Île-des-Sœurs : tracé modifié ; le tracé d'aujourd'hui est dessiné à partir de la première ouverture
+highways.json: pieces[].year_source,"Répertoire des autoroutes du Québec (MTMD), read 2026-12-12","Répertoire des autoroutes du Québec (MTMD), lu le 12 décembre 2026"
+highways.json: pieces[].year_source,"Montréal-matin, 1967-04-25, p. 10: « La nouvelle autoroute Décarie, ouverte depuis ce matin, part du Boulevard Metropolitain et va jusqu'au pont Champlain »",
+highways.json: pieces[].year_source,"La Presse, 1965-12-03, p. 10; Le Devoir, 1965-12-03, p. 3","La Presse, 3 décembre 1965, p. 10 ; Le Devoir, 3 décembre 1965, p. 3"
+highways.json: pieces[].year_source,"La Seigneurie, 1966-12-18, p. 16: opened 1966-12-17, no ceremony","La Seigneurie, 18 décembre 1966, p. 16 : ouverte le 17 décembre 1966, sans cérémonie"
+highways.json: pieces[].year_source,montrealroads.com: « 1967 (late) » (a secondary source),montrealroads.com : « 1967 (late) » (une source secondaire)
+highways.json: pieces[].year_source,"La Presse, 1972-11-02, p. A 3","La Presse, 2 novembre 1972, p. A 3"
+highways.json: pieces[].year_source,"Le Devoir, 1973-06-16, p. 3","Le Devoir, 16 juin 1973, p. 3"
+highways.json: pieces[].year_source,"Le Jour, 1974-05-24, page 1 in BAnQ's viewer","Le Jour, 24 mai 1974, page 1 dans la visionneuse de BAnQ"
+highways.json: pieces[].year_source,"La Presse, 1986-07-19, p. A 5","La Presse, 19 juillet 1986, p. A 5"
+highways.json: pieces[].year_source,"La Presse, 1986-12-13, p. A 6: an announcement for 1986-12-18 or -19; the day it happened not checked","La Presse, 13 décembre 1986, p. A 6 : une annonce pour le 18 ou le 19 décembre 1986 ; le jour où cela a eu lieu n'a pas été vérifié"
+highways.json: pieces[].year_source,"year of the adjoining piece P040 (provisional, press check pending; montrealroads.com: « 1967 (late) » (a secondary source))","année du tronçon voisin P040 (provisoire, vérification dans la presse à faire ; montrealroads.com : « 1967 (late) » (une source secondaire))"
+highways.json: pieces[].year_source,"year of the adjoining piece P083 (Répertoire, read on the page; Répertoire des autoroutes du Québec (MTMD), read 2026-12-12)","année du tronçon voisin P083 (Répertoire, lu sur la page ; Répertoire des autoroutes du Québec (MTMD), lu le 12 décembre 2026)"
+highways.json: pieces[].year_source,"year of the adjoining piece P012 (Répertoire, read on the page; Répertoire des autoroutes du Québec (MTMD), read 2026-12-12)","année du tronçon voisin P012 (Répertoire, lu sur la page ; Répertoire des autoroutes du Québec (MTMD), lu le 12 décembre 2026)"
+highways.json: pieces[].year_source,"year of the adjoining piece P033 (Répertoire, read on the page; Répertoire des autoroutes du Québec (MTMD), read 2026-12-12)","année du tronçon voisin P033 (Répertoire, lu sur la page ; Répertoire des autoroutes du Québec (MTMD), lu le 12 décembre 2026)"
+highways.json: pieces[].year_source,"year of the adjoining piece P056 (Répertoire, read on the page; Répertoire des autoroutes du Québec (MTMD), read 2026-12-12)","année du tronçon voisin P056 (Répertoire, lu sur la page ; Répertoire des autoroutes du Québec (MTMD), lu le 12 décembre 2026)"
+highways.json: pieces[].year_source,"year of the adjoining piece P060 (Répertoire, read on the page; Répertoire des autoroutes du Québec (MTMD), read 2026-12-12)","année du tronçon voisin P060 (Répertoire, lu sur la page ; Répertoire des autoroutes du Québec (MTMD), lu le 12 décembre 2026)"
+roads.json: credit.roads,map data © OpenStreetMap contributors (ODbL),données cartographiques © les contributeurs d'OpenStreetMap (ODbL)

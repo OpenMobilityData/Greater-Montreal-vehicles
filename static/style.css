@@ -971,6 +971,11 @@ dd {
     font-weight: 650;
 }
 
+/* in French the button's words are longer (« Enregistrer en PNG »): more room beside the title */
+.chart-card:lang(fr) h2 {
+    padding-right: 164px;
+}
+
 .chart-save {
     position: absolute;
     top: 0;

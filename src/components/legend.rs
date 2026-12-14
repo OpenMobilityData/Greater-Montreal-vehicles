@@ -24,7 +24,7 @@ use crate::state::{AppState, Tab};
 /// The legend of the dots for a picture of the view
 /// (`components/picture.rs`), by the same rules as the legend on the page:
 /// the samples (colour, words) and the line on the fuel of the period.
-pub fn fuel_legend(values: &Values, year: i32, playing: bool) -> (Vec<(String, String)>, Option<String>) {
+pub fn fuel_legend(values: &Values, year: i32, playing: bool, t: &crate::i18n::T) -> (Vec<(String, String)>, Option<String>) {
     let first = values.first_fuel_year();
     let fuel_year = if year >= first {
         Some(year)
@@ -33,21 +33,22 @@ pub fn fuel_legend(values: &Values, year: i32, playing: bool) -> (Vec<(String, S
     } else {
         None
     };
-    let classes: Vec<(String, String)> = values.fuel.class_order.iter().filter_map(|name| values.fuel.classes.get(name)).map(|c| (c.colour.clone(), c.legend.clone())).collect();
+    let classes: Vec<(String, String)> = values.fuel.class_order.iter().filter_map(|name| values.fuel.classes.get(name)).map(|c| (c.colour.clone(), t.d(&c.legend).into_owned())).collect();
     let samples = match fuel_year {
         Some(_) => classes,
-        None => classes.into_iter().take(1).map(|(colour, _)| (colour, values.fuel.before_2011_note.clone())).collect(),
+        None => classes.into_iter().take(1).map(|(colour, _)| (colour, t.d(&values.fuel.before_2011_note).into_owned())).collect(),
     };
-    let line = fuel_year.and_then(|y| values.fuel_line(y.min(values.last_fuel_year())).map(str::to_string));
+    let line = fuel_year.and_then(|y| values.fuel_line(y.min(values.last_fuel_year())).map(|line| t.d(line).into_owned()));
     (samples, line)
 }
 
 /// The words of a scale bar: « 10 km », « 500 m ».
 pub fn bar_words(metres: f64, t: &crate::i18n::T) -> String {
+    // (the decimal sign of the language: « 2.5 km », « 2,5 km »)
     if metres >= 1000.0 {
-        format!("{} {}", metres / 1000.0, t.unit_km)
+        format!("{} {}", (metres / 1000.0).to_string().replace('.', t.decimal), t.unit_km)
     } else {
-        format!("{} {}", metres, t.unit_m)
+        format!("{} {}", metres.to_string().replace('.', t.decimal), t.unit_m)
     }
 }
 
@@ -73,32 +74,27 @@ pub fn Legend() -> impl IntoView {
         let Some(values) = state.values.get() else {
             return Vec::new();
         };
+        let t = t();
         let classes: Vec<(String, String)> = values
             .fuel
             .class_order
             .iter()
             .filter_map(|name| values.fuel.classes.get(name))
-            .map(|c| (c.colour.clone(), c.legend.clone()))
+            .map(|c| (c.colour.clone(), t.d(&c.legend).into_owned()))
             .collect();
         match fuel_year.get() {
             Some(_) => classes,
             // the single colour (that of the first class), with the data file's words
-            None => classes.into_iter().take(1).map(|(colour, _)| (colour, values.fuel.before_2011_note.clone())).collect(),
+            None => classes.into_iter().take(1).map(|(colour, _)| (colour, t.d(&values.fuel.before_2011_note).into_owned())).collect(),
         }
     };
     let fuel_line = move || {
         let values = state.values.get()?;
         // in the model after 2025 each dot keeps its class of the last year of the record
-        fuel_year.get().and_then(|y| values.fuel_line(y.min(values.last_fuel_year())).map(str::to_string))
+        let t = t();
+        fuel_year.get().and_then(|y| values.fuel_line(y.min(values.last_fuel_year())).map(|line| t.d(line).into_owned()))
     };
-    let bar_label = move || {
-        let m = state.scale_bar.get().metres;
-        if m >= 1000.0 {
-            format!("{} {}", m / 1000.0, t().unit_km)
-        } else {
-            format!("{} {}", m, t().unit_m)
-        }
-    };
+    let bar_label = move || bar_words(state.scale_bar.get().metres, t());
     // the satellite image's credit, while it is switched on and its file is loaded
     let sat_credit = move || if state.satellite.get() { state.sat_credit.get() } else { None };
     // the line changes the legend's height: the map measures its panels again (not at the first run:
@@ -150,14 +146,7 @@ pub fn DensityLegend() -> impl IntoView {
             .map(|k| format!("<li><span class=\"swatch square\" style=\"background-color:{}\"></span>{}</li>", top_colour_css(k), group_digits(level_value(k) as i64, thousands)))
             .collect::<String>()
     };
-    let bar_label = move || {
-        let m = state.scale_bar.get().metres;
-        if m >= 1000.0 {
-            format!("{} {}", m / 1000.0, t().unit_km)
-        } else {
-            format!("{} {}", m, t().unit_m)
-        }
-    };
+    let bar_label = move || bar_words(state.scale_bar.get().metres, t());
     view! {
         <aside id="gmv-legend" class="panel legend density-legend" aria-label=move || t().legend>
             <p class="legend-fixed">{move || t().density_unit}</p>
@@ -188,6 +177,8 @@ pub fn Credits() -> impl IntoView {
     let text = move || {
         let shown = state.roads_shown.get();
         let (roads, boroughs) = state.credit.get()?;
+        // the credit of the roads in the language of the page (the file's own French); the City's title is French
+        let roads = state.lang.get().t().d(&roads).into_owned();
         match (shown & 1 != 0, shown & 2 != 0) {
             (true, true) => Some(format!("{roads} · {boroughs}")),
             (true, false) => Some(roads),

@@ -84,11 +84,41 @@ def no_code(texts, section_ids, where):
         assert CODE.search(s) is None, f"{where}, {place}: an id reads as a code in: {s}"
     return n_piece, n_section, n_prdh
 
+def french_table(path):
+    """The public table of French texts, read here with the test's own code: the English text -> its French."""
+    import csv as _csv
+    with open(path, encoding="utf-8", newline="") as f:
+        rows = list(_csv.DictReader(f))
+    assert rows and list(rows[0]) == ["where", "en", "fr"]
+    assert len({r["en"] for r in rows}) == len(rows), "an English text is given twice in the table"
+    return {r["en"]: r["fr"] for r in rows}
+
+
+def check_french(doc, shown, table, allowed_without=()):
+    """Every English text shown has its French in the file's key « fr », equal to the table's; nothing else is there."""
+    fr = doc["fr"]
+    assert list(doc)[-1] == "fr", "« fr » is not the last key of the file"
+    shown = list(dict.fromkeys(shown))
+    assert all(type(k) is str and type(v) is str and v != "" for k, v in fr.items())
+    without = [t for t in shown if t not in fr]
+    for t in without:
+        assert t in table and table[t] == "", f"a text shown has no French in the file: « {t} »"
+    assert sorted(without) == sorted(allowed_without), f"texts shown without French: {without}"
+    extra = [k for k in fr if k not in shown]
+    assert not extra, f"« fr » holds texts the app does not show: {extra}"
+    for en, french in fr.items():
+        assert table.get(en) == french, f"the French of « {en} » is not the table's"
+    # French punctuation as the table writes it: a space before : ; ? ! and inside guillemets (the app sets the narrow no-break space there)
+    for french in fr.values():
+        assert not re.search(r"\S[;?!»]|«\S|\S:(\s|$)|\d%", french), f"spacing: « {french} »"
+    return len(fr), without
+
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--highways", type=Path, default=REPO / "static" / "data" / "highways.json")
     ap.add_argument("--table", type=Path, default=REPO / "prep" / "sources" / "highway_sections_public.csv")
+    ap.add_argument("--texts-fr", type=Path, default=REPO / "prep" / "sources" / "texts_fr.csv")
     a = ap.parse_args()
     doc = json.loads(a.highways.read_text(encoding="utf-8"))
     with open(a.table, newline="", encoding="utf-8") as f:
@@ -202,6 +232,15 @@ def main():
             worst = (ratio, p["piece_id"])
     passed(f"every line decodes: {n_lines} lines, {n_pts:,} points, all inside the file's bounds, none repeated; lines drawn {drawn_km:.1f} km "
            f"for {km:.2f} km of network (two carriageways drawn where the road is divided; largest ratio {worst[0]:.2f}, {worst[1]})")
+
+    # ---- the French of the statuses, of the sources of the years and of the notes on realignment (key « fr »)
+    shown = [p["status"] for p in pieces] + [p["flag"] for p in pieces if "flag" in p] + [p["year_source"] for p in pieces]
+    ft = french_table(a.texts_fr)
+    known_without = [en for en, french in ft.items() if french == "" and en in shown]
+    n_fr, without = check_french(doc, shown, ft, allowed_without=known_without)
+    assert all(st in doc["fr"] for st in STATUSES), "a status has no French"
+    passed(f"French: {n_fr} texts in « fr », the last key, each equal to prep/sources/texts_fr.csv: the five statuses, every note on realignment, "
+           f"every source of a year but {len(without)} that the table leaves without French (shown as the file gives it): {without}")
 
     print(f"{N['checks']} checks passed, 0 failed")
     return 0

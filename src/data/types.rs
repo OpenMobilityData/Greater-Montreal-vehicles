@@ -21,6 +21,9 @@ pub struct Values {
     pub model_after_2025: ModelAfter,
     /// Vehicles per 1,000 residents: a few series, each for a named territory.
     pub per_1000_residents: PerThousand,
+    /// The French of the file's texts that the app shows: the English text → its French.
+    #[serde(default)]
+    pub fr: HashMap<String, String>,
 }
 
 /// Registered vehicles per 1,000 residents, where a public table gives it.
@@ -382,6 +385,10 @@ pub struct Municipality {
 pub struct Highways {
     pub sources: HighwaySources,
     pub pieces: Vec<HighwayPiece>,
+    /// The French of the statuses, of the sources of the years and of the notes on realignment:
+    /// the English text → its French (a text without French there is shown as it is).
+    #[serde(default)]
+    pub fr: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -424,7 +431,14 @@ pub struct Markers {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Bilingual {
     pub en: String,
+    #[serde(deserialize_with = "typeset_french")]
     pub fr: String,
+}
+
+/// A French text of a data file, typeset as it is read (`i18n::typeset_fr`).
+fn typeset_french<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = String::deserialize(d)?;
+    Ok(crate::i18n::typeset_fr(&text).into_owned())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -433,6 +447,7 @@ pub struct Marker {
     pub years: String,
     pub first_year: i32,
     pub en: String,
+    #[serde(deserialize_with = "typeset_french")]
     pub fr: String,
     /// The marker's window on the time axis (the end of the year Y is Y + 1).
     pub start: f64,
@@ -477,6 +492,9 @@ pub struct Roads {
     /// By class (trunk, primary, secondary, tertiary), the longest first.
     pub roads: Vec<Road>,
     pub places: Places,
+    /// The French of the credit of the roads: the English text → its French.
+    #[serde(default)]
+    pub fr: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

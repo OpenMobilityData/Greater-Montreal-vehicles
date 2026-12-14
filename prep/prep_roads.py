@@ -360,6 +360,9 @@ def build(a):
                                    "the file is not in this repository"},
            "roads": roads,
            "places": {"municipalities": municipalities, "boroughs": boroughs}}
+    # the French of the credit of the roads (the City's title is French): the last key, so that nothing before it moves
+    import textslib
+    doc["fr"], _ = textslib.french([doc["credit"]["roads"]])
     a.out.parent.mkdir(parents=True, exist_ok=True)
     s = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
     a.out.write_text(s, encoding="utf-8")

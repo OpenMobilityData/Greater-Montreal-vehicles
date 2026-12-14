@@ -94,6 +94,7 @@ fn load_texts(state: AppState) {
     spawn_local(async move {
         match fetch_json::<Values>(loader::VALUES).await {
             Ok(values) => {
+                i18n::register_data_texts(&values.fr);
                 let values = Arc::new(values);
                 m.set_values(values.clone());
                 state.values.set(Some(values));
@@ -146,6 +147,7 @@ fn load_map(state: AppState) {
     spawn_local(async move {
         match fetch_json::<Highways>(loader::HIGHWAYS).await {
             Ok(highways) => {
+                i18n::register_data_texts(&highways.fr);
                 m.set_highways(&highways);
                 state.highways.set(Some(Arc::new(highways)));
             }
@@ -226,7 +228,10 @@ fn load_fallback(state: AppState) {
     });
     spawn_local(async move {
         match fetch_json::<Highways>(loader::HIGHWAYS).await {
-            Ok(highways) => state.highways.set(Some(Arc::new(highways))),
+            Ok(highways) => {
+                i18n::register_data_texts(&highways.fr);
+                state.highways.set(Some(Arc::new(highways)));
+            }
             Err(e) => log_error("autoroutes", &e),
         }
     });

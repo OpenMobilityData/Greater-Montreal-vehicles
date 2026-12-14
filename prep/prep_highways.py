@@ -11,6 +11,10 @@ table; nothing is computed but the simplification of the lines.
 
     python prep/prep_highways.py --geometry PATH/TO/highway_sections_32188.parquet
 
+The last key of the file, « fr », gives the French of the statuses, of the sources of the years and of the notes
+on realignment (the English text → its French, from the public table prep/sources/texts_fr.csv); a text without
+approved French is not in it and is shown as the file gives it. The names of the sections are the Répertoire's own.
+
 Lines: merged where they join, simplified with the Douglas–Peucker rule at a tolerance of 3 m (--tolerance),
 rounded to whole metres, delta-encoded (prep/FORMAT.md). Signed « OpenMobilityData MTL ».
 """
@@ -24,6 +28,8 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import shapely
+
+import textslib
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
@@ -123,12 +129,16 @@ def main():
                                   "year, year_source, status, length_km, flag (where not empty)",
                        "lines": "© OpenStreetMap contributors (ODbL); the file of lines is not in this repository"},
            "pieces": pieces}
+    # the French of the texts the app shows: the last key, so that nothing before it moves
+    doc["fr"], without = textslib.french([p["status"] for p in pieces] + [p["flag"] for p in pieces if "flag" in p]
+                                         + [p["year_source"] for p in pieces])
     a.out.parent.mkdir(parents=True, exist_ok=True)
     s = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
     a.out.write_text(s, encoding="utf-8")
     print(f"wrote {a.out.name}: {len(s.encode('utf-8')):,} bytes; {len(pieces)} pieces ({sum('flag' in p for p in pieces)} with a flag), "
           f"{n_lines} lines, {n_out:,} points (from {n_in:,}; tolerance {a.tolerance:g} m); lines of fewer than two points once rounded, "
           f"left out: {n_dropped}; sum of length_km {sum(p['length_km'] for p in pieces):.2f}")
+    print(f"French (key « fr »): {len(doc['fr'])} texts; shown without French in the table: {without or 'none'}")
     return 0
 
 
