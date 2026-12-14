@@ -11,8 +11,6 @@ A data file made from a source's open data is offered under that source's own li
 credit; this repository adds no licence of its own to such a file. The files that are this project's own work on
 those data (the values, the grid and the model) are under CC BY 4.0, with the line to reproduce given below.
 
-Lines in square brackets mark what is not settled yet.
-
 ## File by file
 
 | File | What it holds | Licence or terms | Line to reproduce |
@@ -24,17 +22,17 @@ Lines in square brackets mark what is not settled yet.
 | `roads.json` | the main roads inside the 82 with their names; a label point for each of the 82 municipalities and of Montréal's 19 boroughs | ODbL (roads and names: OpenStreetMap) | map data © OpenStreetMap contributors (ODbL); and, for the borough names: Ville de Montréal, Limites administratives de l'agglomération de Montréal (CC BY 4.0) |
 | `outlines.json`, `outlines_fine.json` | the 82 municipal outlines, their union, the outside and the water | each part under its source's terms, no licence added by this repository: the municipal outlines under the Statistics Canada Open Licence, with its notice; the water under OpenStreetMap's (ODbL) | Adapted from Statistics Canada, 2021 Census – Boundary files (census subdivisions), 2021. This does not constitute an endorsement by Statistics Canada of this product. And, for the water: © OpenStreetMap contributors (ODbL) |
 | `underlay/` (`underlay.json`, `u40.webp`, `t20/*.webp`) | the optional satellite image under the map of dots: Copernicus Sentinel-2 true-colour images of June 3, 2026, lightened toward white | modified Copernicus Sentinel data, under the Legal Notice on the use of Copernicus Sentinel Data and Service Information; no licence added by this repository | Contains modified Copernicus Sentinel data 2026 |
-| `markers.json` | the video's 39 markers, English and French, with the note « for orientation only » | [to be settled] | |
-| `prep/sources/highway_sections_public.csv` | the public table of the 98 autoroute pieces with their opening years and sources | [to be settled] | |
-| `prep/sources/markers_windows_v6.csv`, `markers_windows_v6_fr.csv`, `texts_fr.csv` | the markers with their windows; the French of the texts of the data files | [to be settled] | |
+| `markers.json` | the video's 39 markers, English and French, with the note « for orientation only » | CC BY 4.0 (a compilation made for this application) | the same |
+| `prep/sources/highway_sections_public.csv` | the public table of the 98 autoroute pieces with their opening years and sources | CC BY 4.0 (a compilation made for this application) | the same |
+| `prep/sources/markers_windows_v6.csv`, `markers_windows_v6_fr.csv`, `texts_fr.csv` | the markers with their windows; the French of the texts of the data files | CC BY 4.0 (a compilation made for this application) | the same |
 
 ## Files that mix sources
 
 - **`highways.json`.** The lines are © OpenStreetMap contributors (ODbL). The year of each piece is not
   OpenStreetMap's: it comes from the ministry's Répertoire des autoroutes du Québec; a press report of the day read
   on the page overrides it, an announcement does not. Each piece carries the source of its year and its status, from
-  the public table `prep/sources/highway_sections_public.csv`. [The licence of the years and of the texts inside
-  this file, which are not OpenStreetMap's: to be settled, with that of the table they come from.]
+  the public table `prep/sources/highway_sections_public.csv`. The years, sources and statuses in this file, and the table
+  they come from, are a compilation made for this application, under CC BY 4.0 with the same line to reproduce.
 - **`roads.json`.** The roads and their names are OpenStreetMap's `name` and `highway` tags (© OpenStreetMap
   contributors, ODbL). The names of the 19 boroughs come from the Ville de Montréal's file « Limites administratives
   de l'agglomération de Montréal » (CC BY 4.0). The code, name and part of the 82 municipalities are those of the

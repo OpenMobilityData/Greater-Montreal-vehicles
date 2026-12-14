@@ -81,7 +81,8 @@ table has failed now and then).
 The icon (`static/favicon.svg`, `static/apple-touch-icon.png`) is drawn by `scripts/make_icons.py`. The picture shown
 with a link to the application on a social network (`static/preview.png`, 1200 × 630) is made by
 `scripts/make_preview.py` from a picture saved by the application itself (the Map at the end of 2025, satellite image
-off). Both programs need Pillow.
+off). Both programs need Pillow. The picture shows the municipal outlines (adapted from Statistics Canada, see Credits)
+and lines from OpenStreetMap (© OpenStreetMap contributors).
 
 ## The data files
 
@@ -148,7 +149,8 @@ tried. No phone was tried: phone-sized windows were checked in Chrome on a deskt
 ## Licences
 
 - Program code: MIT ([`LICENSE`](LICENSE)).
-- Data files: [`LICENSE-DATA.md`](LICENSE-DATA.md): CC BY 4.0 for the values, the grid and the model after 2025; ODbL
+- Data files: [`LICENSE-DATA.md`](LICENSE-DATA.md): CC BY 4.0 for the values, the grid, the model after 2025, the
+  markers and the table of the autoroutes' years; ODbL
   for the autoroute and road lines; Statistics Canada's notice for the municipal outlines; the Copernicus notice for
   the satellite image. A file made from a source's open data keeps that source's licence or terms; this repository
   adds none of its own to it.
