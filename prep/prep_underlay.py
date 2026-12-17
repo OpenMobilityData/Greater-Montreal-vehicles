@@ -219,7 +219,7 @@ def main():
     doc = {
         "format": FORMAT,
         "signature": SIGNATURE,
-        "what": "an optional image of the ground for the map of dots, off by default: one image at 40 m a pixel and tiles of 512 pixels at 20 m and at 10 m a pixel, "
+        "what": "an optional image of the ground for the map of dots, on by default (a switch on the map): one image at 40 m a pixel and tiles of 512 pixels at 20 m and at 10 m a pixel, "
                 "north up, lightened toward white; made from Copernicus Sentinel-2 true-colour images",
         "credit": f"Contains modified Copernicus Sentinel data {date[:4]}",
         "terms": TERMS,

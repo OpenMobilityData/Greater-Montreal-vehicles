@@ -1,6 +1,7 @@
 //! The optional satellite image under the map of dots (`static/data/underlay/`,
-//! `prep/FORMAT.md` section 6): off by default, and nothing of it is fetched
-//! until the reader switches it on.
+//! `prep/FORMAT.md` section 6): on by default since December 14, 2026 (a switch
+//! on the map, the choice kept in the address and in the browser); nothing of it
+//! is fetched before the first picture of dots, nor while it is switched off.
 //!
 //! One image at 40 m a pixel covers the 82 and 5 km around them; from
 //! `TILES_BELOW` metres a pixel and closer the tiles of 512 pixels at 20 m

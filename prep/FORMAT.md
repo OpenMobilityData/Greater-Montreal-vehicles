@@ -416,10 +416,11 @@ City's file and has no other form.
 
 ## 6. `underlay/` (from `prep_underlay.py`): the optional satellite image under the map of dots
 
-A folder, not a file: `static/data/underlay/`. The app fetches nothing of it until the reader switches the image on
-(it is off by default); then `underlay.json` and the 40 m image, and, from 30 m a pixel and closer, the 20 m tiles
-the view shows, and from 15 m a pixel and closer its 10 m tiles as well. 14,028,391 bytes in all: `u40.webp` 1,030,758;
-the 110 tiles at 20 m 3,351,524 together; the 399 tiles at 10 m 9,636,624 together; the JSON 9,485.
+A folder, not a file: `static/data/underlay/`. The image is on by default since December 14, 2026 (a switch on the map;
+the choice is kept in the address, `sat=`, and in the browser). The app fetches nothing of it before the first picture of
+dots, nor while it is switched off; then `underlay.json` and the 40 m image, and, from 30 m a pixel and closer, the 20 m tiles
+the view shows, and from 15 m a pixel and closer its 10 m tiles as well. 14,028,412 bytes in all: `u40.webp` 1,030,758;
+the 110 tiles at 20 m 3,351,524 together; the 399 tiles at 10 m 9,636,624 together; the JSON 9,506.
 
 ```
 underlay/underlay.json
