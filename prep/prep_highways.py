@@ -13,7 +13,9 @@ table; nothing is computed but the simplification of the lines.
 
 The last key of the file, « fr », gives the French of the statuses, of the sources of the years and of the notes
 on realignment (the English text → its French, from the public table prep/sources/texts_fr.csv); a text without
-approved French is not in it and is shown as the file gives it. The names of the sections are the Répertoire's own.
+approved French is not in it and is shown as the file gives it. The names of the sections numbered by the Répertoire
+(ids « A », the route, « - », a number) are the Répertoire's own French words and are not in it; the names of the
+other sections (the table's own descriptions, in English: W16, December 17, 2026) are.
 
 Lines: merged where they join, simplified with the Douglas–Peucker rule at a tolerance of 3 m (--tolerance),
 rounded to whole metres, delta-encoded (prep/FORMAT.md). Signed « OpenMobilityData MTL ».
@@ -34,6 +36,8 @@ import textslib
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 EPSG = 32188
+# the id of a section of the Répertoire des autoroutes du Québec: « A », the route, « - », a number (its name is in French)
+REPERTOIRE_ID = re.compile(r"A\d+-\d+")
 
 
 def number(cell):
@@ -129,9 +133,14 @@ def main():
                                   "year, year_source, status, length_km, flag (where not empty)",
                        "lines": "© OpenStreetMap contributors (ODbL); the file of lines is not in this repository"},
            "pieces": pieces}
+    # the names of the sections that are not the Répertoire's (each name begins with its id in brackets)
+    for p in pieces:
+        assert len(p["section_ids"]) == len(p["sections"]), p["piece_id"]
+        assert all(s.startswith(f"[{i}] ") for i, s in zip(p["section_ids"], p["sections"])), p["piece_id"]
+    own_sections = [s for p in pieces for i, s in zip(p["section_ids"], p["sections"]) if not REPERTOIRE_ID.fullmatch(i)]
     # the French of the texts the app shows: the last key, so that nothing before it moves
     doc["fr"], without = textslib.french([p["status"] for p in pieces] + [p["flag"] for p in pieces if "flag" in p]
-                                         + [p["year_source"] for p in pieces])
+                                         + [p["year_source"] for p in pieces] + own_sections)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     s = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
     a.out.write_text(s, encoding="utf-8")

@@ -330,13 +330,14 @@ pub fn rates(v: &Values, index: usize, t: &T) -> Option<Chart> {
         .collect();
     // the read-out adds the table's other columns for the year (the
     // residents; for one table, the vehicles the rate is made of), under
-    // their own names
+    // the labels of the interface's table (W16; a column it does not know
+    // would keep its own name)
     let mut year_notes = Vec::new();
     for name in s.other_columns() {
         for (&year, value) in s.years.iter().zip(&s.columns[name]) {
             if let Some(x) = value {
                 let text = if x.fract() == 0.0 { group_digits(*x as i64, t.thousands) } else { format!("{x:?}").replace('.', t.decimal) };
-                year_notes.push((year, format!("{}{} {text}", column_label(name), t.colon)));
+                year_notes.push((year, format!("{}{} {text}", rate_label(name, t), t.colon)));
             }
         }
     }
@@ -965,6 +966,16 @@ mod tests {
         assert_eq!(c.series[0].label, "Tous les véhicules");
         assert!(c.series.iter().all(|s| s.points.iter().all(|p| !p.value.contains('.'))));
         assert_eq!(rate_label("automobiles_light_trucks_personal_use_per_1000", t), "Automobiles et camions légers, promenade (usage personnel)");
+        // W16: the read-out's other columns under their French labels, never under the columns' names
+        assert_eq!(c.year_notes.iter().find(|(y, _)| *y == 2025).map(|(_, n)| n.as_str()), Some(format!("Habitants au 1er juillet{NNBSP}: 2{NNBSP}172{NNBSP}259").as_str()));
+        let census = rates(&v, 3, t).unwrap();
+        let notes: Vec<&str> = census.year_notes.iter().filter(|(y, _)| *y == 2021).map(|(_, n)| n.as_str()).collect();
+        assert_eq!(notes, vec![format!("Population au recensement{NNBSP}: 1{NNBSP}762{NNBSP}949"), format!("Automobiles et camions légers{NNBSP}: 750{NNBSP}071")]);
+        for i in 0..v.per_1000_residents.series.len() {
+            for (_, n) in &rates(&v, i, t).unwrap().year_notes {
+                assert!(!n.contains('_') && !["residents july 1", "population census", "automobiles light trucks"].iter().any(|raw| n.contains(raw)), "« {n} »");
+            }
+        }
         let d = model(&v, false, t);
         assert_eq!(d.series.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["points sur la carte selon le modèle", "essence, diésel et autres", "hybrides (y compris rechargeables)", "électriques à batterie", "véhicules ajoutés après 2025 et toujours immatriculés (un scénario)"]);
         assert_eq!(a_fr.svg_body(&l, t).replace(&format!("{NNBSP}k"), "K").replace(&format!("{NNBSP}M"), "M").replace(',', "."), a_en.svg_body(&l, &EN));
@@ -1150,11 +1161,19 @@ mod tests {
         // the read-out of a year names what the rate is made of, from the table's other columns
         let census = rates(&v, 3, &EN).unwrap();
         let notes: Vec<&str> = census.year_notes.iter().filter(|(y, _)| *y == 2021).map(|(_, n)| n.as_str()).collect();
-        assert_eq!(notes, vec!["population census: 1,762,949", "automobiles light trucks: 750,071"]);
+        // W16: under their labels, never under the columns' names
+        assert_eq!(notes, vec!["Population, census: 1,762,949", "Automobiles and light trucks: 750,071"]);
         assert_eq!(tables[3]["columns"]["population_census"][1].as_i64(), Some(1_762_949));
         assert_eq!(tables[3]["columns"]["automobiles_light_trucks"][1].as_i64(), Some(750_071));
         let island = rates(&v, 0, &EN).unwrap();
-        assert_eq!(island.year_notes.iter().find(|(y, _)| *y == 2025).map(|(_, n)| n.as_str()), Some("residents july 1: 2,172,259"));
+        assert_eq!(island.year_notes.iter().find(|(y, _)| *y == 2025).map(|(_, n)| n.as_str()), Some("Residents, July 1: 2,172,259"));
+        // W16: no note of any table shows a column's own name (underscores or spaces)
+        for i in 0..tables.len() {
+            let c = rates(&v, i, &EN).unwrap();
+            for name in ["residents_july_1", "population_census", "automobiles_light_trucks"] {
+                assert!(c.year_notes.iter().all(|(_, n)| !n.contains(name) && !n.contains(&column_label(name))), "table {i}: « {name} » in the read-out");
+            }
+        }
         println!("(c) vehicles per 1,000 residents: {n} points equal values.json ({} tables)", tables.len());
 
         // (d) the model after 2025

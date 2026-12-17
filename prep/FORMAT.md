@@ -290,10 +290,12 @@ The strings are approved texts of the video: show them unchanged, with the note.
   add `length_km` over the pieces shown.
 - `lines` are simplified with a tolerance of 3 m.
 
-**`fr`** (the last key, section 0): the French of every distinct `status`, `flag` and `year_source` of the pieces,
-but for a `year_source` that the table leaves without French (one today: a press citation that quotes a French
-newspaper), which is shown as it is. 24 texts. The names of `sections` are the Répertoire's own words, in French, and
-are not in it.
+**`fr`** (the last key, section 0): the French of every distinct `status`, `flag` and `year_source` of the pieces
+(but for a `year_source` that the table leaves without French, which is shown as it is: none today), and of the
+names of the 12 `sections` that are not the Répertoire's (their ids are not of the form « A », the route, « - », a
+number: `A540`, `R132-3`, `R132-4`, `R335-1`, `RIV-15`, `RIV-20`, `RIV-132`, `VM-1a`, `VM-1b`, `VM-2`, `VM-3`,
+`VM-4`; the table's own descriptions, in English; the French keeps the id in brackets). 37 texts. The names of the
+Répertoire's own sections are its words, in French, and are not in it.
 
 ## 4. `outlines.json` (coarse, first load) and `outlines_fine.json` (from `prep_outlines.py`)
 

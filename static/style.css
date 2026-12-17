@@ -1398,9 +1398,9 @@ dd {
 @media (max-width: 899.98px) {
     /* W15: the most the panel of a selection takes: 30% of the window, less
        where the map would keep under 150 px in view above it (the panel
-       scrolls), never under 120 px (or 30% of a short window) */
+       scrolls), never under 110 px (W16; or 30% of a short window) */
     :root {
-        --info-max: max(min(30%, 120px), min(30%, calc(100% - var(--gmv-top) - var(--gmv-bottom) - 150px)));
+        --info-max: max(min(30%, 110px), min(30%, calc(100% - var(--gmv-top) - var(--gmv-bottom) - 150px)));
     }
 
     .info {

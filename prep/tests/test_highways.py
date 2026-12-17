@@ -233,13 +233,19 @@ def main():
     passed(f"every line decodes: {n_lines} lines, {n_pts:,} points, all inside the file's bounds, none repeated; lines drawn {drawn_km:.1f} km "
            f"for {km:.2f} km of network (two carriageways drawn where the road is divided; largest ratio {worst[0]:.2f}, {worst[1]})")
 
-    # ---- the French of the statuses, of the sources of the years and of the notes on realignment (key « fr »)
-    shown = [p["status"] for p in pieces] + [p["flag"] for p in pieces if "flag" in p] + [p["year_source"] for p in pieces]
+    # ---- the French of the statuses, of the sources of the years, of the notes on realignment and of the names of the
+    # sections that are not the Répertoire's (W16: the Répertoire's sections, ids « A », route, « - », number, are in French)
+    own_sections = [s for p in pieces for i, s in zip(p["section_ids"], p["sections"]) if not re.fullmatch(r"A\d+-\d+", i)]
+    assert all(s.startswith(f"[{i}] ") for p in pieces for i, s in zip(p["section_ids"], p["sections"]))
+    assert len(set(own_sections)) == 12, f"names of sections that are not the Répertoire's: {len(set(own_sections))}, expected 12"
+    shown = [p["status"] for p in pieces] + [p["flag"] for p in pieces if "flag" in p] + [p["year_source"] for p in pieces] + own_sections
     ft = french_table(a.texts_fr)
     known_without = [en for en, french in ft.items() if french == "" and en in shown]
     n_fr, without = check_french(doc, shown, ft, allowed_without=known_without)
     assert all(st in doc["fr"] for st in STATUSES), "a status has no French"
+    assert all(s in doc["fr"] for s in own_sections), "a name of a section that is not the Répertoire's has no French"
     passed(f"French: {n_fr} texts in « fr », the last key, each equal to prep/sources/texts_fr.csv: the five statuses, every note on realignment, "
+           f"the {len(set(own_sections))} names of sections that are not the Répertoire's, "
            f"every source of a year but {len(without)} that the table leaves without French (shown as the file gives it): {without}")
 
     print(f"{N['checks']} checks passed, 0 failed")

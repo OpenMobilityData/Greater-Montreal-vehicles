@@ -211,9 +211,10 @@ pub struct T {
     pub million_suffix: &'static str,
     pub version: &'static str,
     /// The labels of the columns of rates of the per-1,000 chart, keyed on
-    /// the column's name in the public table (the name, the label). The last
-    /// is not ruled yet: it is the column's own name with spaces.
-    pub rate_labels: [(&'static str, &'static str); 7],
+    /// the column's name in the public table (the name, the label); then
+    /// (W16) the labels of the three other columns, what the rates are made
+    /// of, shown in the chart's read-out.
+    pub rate_labels: [(&'static str, &'static str); 10],
     /// The map without WebGL 2: under the note.
     pub fallback_note: &'static str,
 
@@ -448,6 +449,10 @@ pub const EN: T = T {
         ("context_regie_three_categories_per_1000", "Régie, three categories (context, not joined)"),
         ("context_regie_total_per_1000", "Régie, total (context, not joined)"),
         ("per_1000_residents", "Automobiles and light trucks, every use"),
+        // W16: a column of what the rate is made of, shown in the read-out
+        ("residents_july_1", "Residents, July 1"),
+        ("population_census", "Population, census"),
+        ("automobiles_light_trucks", "Automobiles and light trucks"),
     ],
     fallback_note: "The municipalities are shown without the dots and the autoroutes.",
     density_unit: "vehicles per km²",
@@ -690,6 +695,10 @@ const FR_PLAIN: T = T {
         ("context_regie_three_categories_per_1000", "Régie, trois catégories (contexte, série non raccordée)"),
         ("context_regie_total_per_1000", "Régie, total (contexte, série non raccordée)"),
         ("per_1000_residents", "Automobiles et camions légers, tous usages"),
+        // W16: a column of what the rate is made of, shown in the read-out
+        ("residents_july_1", "Habitants au 1er juillet"),
+        ("population_census", "Population au recensement"),
+        ("automobiles_light_trucks", "Automobiles et camions légers"),
     ],
     fallback_note: "Les municipalités sont affichées sans les points ni les autoroutes.",
     density_unit: "véhicules par km²",

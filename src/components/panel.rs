@@ -250,10 +250,12 @@ pub fn SelectionPanel() -> impl IntoView {
                 }
                 rows.push((t.year_opened, p.year.to_string()));
                 // the file's own French for the source of the year, the status and the note on realignment; the
-                // names of the sections are the Répertoire's own words
+                // names of the sections are the Répertoire's own words, but for the table's own descriptions, which
+                // the file gives in French too (W16); a name the file gives no French for is shown as it is
                 rows.push((t.source_of_year, t.d(&p.year_source).into_owned()));
                 rows.push((t.status, t.d(&p.status).into_owned()));
-                Some(PanelData { kind: t.autoroute_piece, lead: p.sections.clone(), rows, closing: p.flag.as_deref().map(|flag| t.d(flag).into_owned()), ..Default::default() })
+                let lead = p.sections.iter().map(|s| t.d(s).into_owned()).collect();
+                Some(PanelData { kind: t.autoroute_piece, lead, rows, closing: p.flag.as_deref().map(|flag| t.d(flag).into_owned()), ..Default::default() })
             }
         }
     });
