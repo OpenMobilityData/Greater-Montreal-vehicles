@@ -1396,10 +1396,30 @@ dd {
 /* in a narrow window the panel of a selection lies over the bottom of the
    map: the plain map, which cannot be moved, keeps clear of it */
 @media (max-width: 899.98px) {
-    /* the three tools of the map in one row on a phone 390 px wide */
+    /* W15: the most the panel of a selection takes: 30% of the window, less
+       where the map would keep under 150 px in view above it (the panel
+       scrolls), never under 110 px (W16; or 30% of a short window) */
+    :root {
+        --info-max: max(min(30%, 110px), min(30%, calc(100% - var(--gmv-top) - var(--gmv-bottom) - 150px)));
+    }
+
+    .info {
+        max-height: var(--info-max);
+    }
+
+    /* the four tools of the map on a phone 390 px wide take two lines: those
+       that fit at the top, beside the north arrow, the rest under them at the
+       right (W15: the lines wrap downward, so that the map stays free under
+       the first line on the left; the note on a refused copy stays the line
+       under the buttons) */
     .tools {
         gap: 4px;
         max-width: calc(100% - var(--gmv-left) - 60px);
+        flex-wrap: wrap;
+    }
+
+    .tools-note {
+        order: 1;
     }
 
     .tool {
@@ -1408,7 +1428,7 @@ dd {
     }
 
     .map-view:has(#gmv-panel) .fallback {
-        bottom: calc(var(--gmv-bottom) + 30%);
+        bottom: calc(var(--gmv-bottom) + var(--info-max));
     }
 
     .fallback-note {
