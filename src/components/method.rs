@@ -474,7 +474,8 @@ mod tests {
         }
         // the same view in English is the view of before: nothing French in it
         let english = method_html(&EN, Some(&v), Some(&hw), Some(&mk), Some(&credit), Lang::En);
-        assert!(!english.contains(NNBSP) && english.contains("« Répertoire, read on the page »: 75") && english.contains("the values by year: the ring"));
+        // W17: 74 since P007 (the Métropolitaine) takes the press of the day (region protocol section 56)
+        assert!(!english.contains(NNBSP) && english.contains("« Répertoire, read on the page »: 74") && english.contains("the values by year: the ring"));
         println!("method view in French: {} characters of HTML; {} texts of the data files checked", html.len(), shown.len());
     }
 

@@ -34,6 +34,15 @@ PUBLIC_WORDINGS = [("year_source", "Le Jour, 1974-05-24, page 1 in BAnQ's viewer
                    ("osm_ref_note", "trunk-tagged way of the Ville-Marie in the extract, added on December 12, 2026", 6),
                    ("osm_ref_note", "OSM way without ref or name, assigned to 40 by the tagged ways it joins", 1)]
 PIECE_ID = re.compile(r"\bP\d{3}\b")
+# W17 (December 27, 2026): the pieces per status, since the Métropolitaine is drawn from 1960 in the application (region
+# protocol section 56; P007 moved from the Répertoire to the press of the day)
+STATUS_COUNTS = {"Répertoire, read on the page": 74, "press of the day, read on the page": 15,
+                 "announced in the press of the day; the opening not checked": 1, "provisional, press check pending": 1,
+                 "year of the adjoining section": 7}
+# W17: the Métropolitaine, the application's own year (the videos keep 1959), and the network at the end of 1959
+METROPOLITAINE = ["P005", "P006", "P007", "P008"]
+P007_SOURCE = "La Presse, 1960-01-25, p. 3"
+KM_END_1959 = 40.24
 N = {"checks": 0}
 
 
@@ -192,6 +201,7 @@ def main():
         counts[r["status"]] = counts.get(r["status"], 0) + 1
     assert set(counts) <= set(STATUSES), f"a status that is not one of the five: {sorted(set(counts) - set(STATUSES))}"
     assert {p["status"] for p in pieces} == set(counts)
+    assert counts == STATUS_COUNTS, f"pieces per status: {counts}, expected {STATUS_COUNTS}"   # W17
     passed(f"status: {len(counts)} distinct in the table and in the file, each one of the five known: "
            + "; ".join(f"« {k} » {counts[k]}" for k in STATUSES if k in counts))
     for col, text, n in PUBLIC_WORDINGS:
@@ -205,6 +215,19 @@ def main():
         km = sum(p["length_km"] for p in pieces if p["year"] <= y)
         assert abs(km - check) <= 0.01 * check, f"end of {y}: {km:.2f} km, check value {check} km"
         passed(f"network at the end of {y}: {km:.2f} km, within 1 % of the check value {check} km ({100 * (km - check) / check:+.2f} %)")
+    # W17: the Métropolitaine from 1960 in the application (the videos keep 1959); P002 (the Laurentides junction) stays 1958
+    by_id = {p["piece_id"]: p for p in pieces}
+    assert all(by_id[i]["year"] == 1960 for i in METROPOLITAINE), [(i, by_id[i]["year"]) for i in METROPOLITAINE]
+    assert by_id["P002"]["year"] == 1958
+    p7 = by_id["P007"]
+    assert p7["year_source"].startswith(P007_SOURCE + ": « Le boulevard Métropolitain") and p7["status"] == "press of the day, read on the page"
+    assert all(by_id[i]["status"] == "Répertoire, read on the page" for i in ("P005", "P006", "P008"))
+    assert all("the videos draw this piece from 1959" in rows[i]["conflict_note"] for i in METROPOLITAINE)
+    km59 = sum(p["length_km"] for p in pieces if p["year"] <= 1959)
+    assert abs(km59 - KM_END_1959) < 0.005, km59
+    passed(f"the Métropolitaine: {', '.join(METROPOLITAINE)} drawn from 1960 (the videos: 1959, as each row's note says), P002 from 1958; "
+           f"P007's source begins « {P007_SOURCE} » with the status « press of the day, read on the page »; network at the end of 1959 "
+           f"{km59:.2f} km")
     km = sum(p["length_km"] for p in pieces)
     assert abs(km - TOTAL_KM) <= 0.01 * TOTAL_KM
     passed(f"total: {km:.2f} km, within 1 % of the check value {TOTAL_KM} km ({100 * (km - TOTAL_KM) / TOTAL_KM:+.2f} %)")

@@ -7,7 +7,10 @@ table; nothing is computed but the simplification of the lines.
 
   --table      the public table of the 98 pieces (default: prep/sources/highway_sections_public.csv)
   --geometry   a GeoParquet file with the same 98 rows and a « geometry » column (lines, EPSG:32188, metres), built
-               from OpenStreetMap ways (© OpenStreetMap contributors, ODbL); it is not in this repository
+               from OpenStreetMap ways (© OpenStreetMap contributors, ODbL); it is not in this repository. It is the
+               videos' file and carries their years: the table's year may differ from it only where the table's
+               conflict_note reads « the videos draw this piece from <that year> » (pieces P005 to P008, the
+               Métropolitaine: 1960 in the application, 1959 in the videos; region protocol section 56)
 
     python prep/prep_highways.py --geometry PATH/TO/highway_sections_32188.parquet
 
@@ -86,7 +89,15 @@ def main():
     assert len(t) == len(g) == 98, (len(t), len(g))
     # the geometry file holds the same rows as the table: the same pieces, in the same order, with the same year and length
     assert t.piece_id.tolist() == g.piece_id.tolist(), "the table and the geometry file do not hold the same pieces"
-    assert [int(y) for y in t.year] == [int(y) for y in g.year], "a year differs between the table and the geometry file"
+    # The geometry file is the videos' own (it carries their years). The public table may give a piece another year only
+    # where its conflict_note says so in these words: « the videos draw this piece from <the geometry file's year> »
+    # (the Métropolitaine, pieces P005 to P008: 1960 in the application, 1959 in the videos; region protocol section 56).
+    app_only = []
+    for r, gy in zip(t.itertuples(), g.year):
+        if int(r.year) != int(gy):
+            assert f"the videos draw this piece from {int(gy)}" in r.conflict_note, \
+                f"{r.piece_id}: year {r.year} in the table, {int(gy)} in the geometry file, and no note says the videos differ"
+            app_only.append(f"{r.piece_id} {r.year} (videos {int(gy)})")
     assert np.abs(t.length_km.astype(float).to_numpy() - g.length_km.to_numpy()).max() < 1e-9
     assert t.piece_id.is_unique and (t.year != "").all() and (t.status != "").all()
     assert all(re.fullmatch(r"P\d{3}", p) for p in t.piece_id)
@@ -148,6 +159,7 @@ def main():
           f"{n_lines} lines, {n_out:,} points (from {n_in:,}; tolerance {a.tolerance:g} m); lines of fewer than two points once rounded, "
           f"left out: {n_dropped}; sum of length_km {sum(p['length_km'] for p in pieces):.2f}")
     print(f"French (key « fr »): {len(doc['fr'])} texts; shown without French in the table: {without or 'none'}")
+    print(f"years of the application's own, where the videos' geometry file has another: {', '.join(app_only) or 'none'}")
     return 0
 
 

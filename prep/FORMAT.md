@@ -242,7 +242,7 @@ the `rule` and `note` of `by_year.ring_rule`, `strip_line`, the status codes of 
 ```
 { "format", "signature", "what",
   "note": { "en": "for orientation only", "fr": "à titre de repères seulement" },
-  "time_unit", "sources": { "en", "fr", "columns" },
+  "time_unit", "sources": { "en", "fr", "app_overrides", "columns" },
   "markers": [ { "years": "1914–1918",            the label, as the video prints it (an en dash in a range)
                  "first_year": 1914, "last_year": 1918,
                  "kind": "historical",            or "autoroute" (6 of the 39)
@@ -254,6 +254,16 @@ the `rule` and `note` of `by_year.ring_rule`, `strip_line`, the status codes of 
 The time axis: the year Y runs from Y.0 to Y+1.0, and Y+1.0 is the end of the year Y. A marker is shown from
 `start` to `end`; in the video it then fades out over `visible_years_with_fade_out − window_years` (0.6 year).
 The strings are approved texts of the video: show them unchanged, with the note.
+
+One marker has a year of the application's own (region protocol section 56): « Autoroute Métropolitaine opens » /
+« Ouverture de l'autoroute Métropolitaine » has `years` « 1960 », `start` 1960.0, `end` 1964.0 (`window_years` 4.0,
+`visible_years_with_fade_out` 4.6) in this file, while the video keeps 1959 (1959.4 to 1963.4): La Presse of
+January 25, 1960 (p. 3) reports that the section from boulevard Pie-IX to a little west of the Autoroute des
+Laurentides opened on January 24, 1960. The two tables `markers_windows_v6.csv` and `markers_windows_v6_fr.csv` stay
+byte-identical copies of the video's; the change is the table `prep/sources/markers_app_overrides.csv` (one row per
+language: `lang`, `video_years`, then the windows tables' columns), which `prep_markers.py` applies after reading the
+copies (`sources.app_overrides`). The same four pieces of the Métropolitaine are drawn from 1960 in `highways.json`
+(section 3).
 
 ## 3. `highways.json` (from `prep_highways.py`)
 
@@ -277,13 +287,19 @@ The strings are approved texts of the video: show them unchanged, with the note.
   the columns `years_all`, `year_repertoire`, `conflict_note`, `adjoining_piece`, `osm_ref_note` and
   `municipalities`, which are not in this file).
 - A piece is shown at a date when `year` ≤ the year shown.
+- The Métropolitaine (pieces P005, P006, P007, P008) has `year` 1960 here, the application's own year (region
+  protocol section 56; P007 « press of the day, read on the page », from La Presse of January 25, 1960, p. 3; the
+  three pieces of the Décarie interchange, 1960 by the Répertoire's own row « Échangeur Décarie »), while the videos
+  draw it from 1959. The geometry file read by `prep_highways.py` is the videos' and carries 1959 for those pieces:
+  the program accepts the difference only where the public table's `conflict_note` says « the videos draw this piece
+  from 1959 ».
 - `flag` (in Rust: `Option<String>`, absent when the table's cell is empty) marks a piece of a structure that was
   realigned: the line is today's alignment, drawn from the year the crossing first opened. Four texts: « Champlain
   Bridge: realigned; today's alignment drawn from the first opening » (6 pieces), « Turcot interchange (within 1 km
   of the A-15 / route 136 meeting): realigned; today's alignment drawn from the first opening » (3), « Île-aux-Tourtes
   bridge: realigned; … » (1), « Île-des-Sœurs bridge: realigned; … » (1). Show it with the piece's year.
-- `status` is one of five texts: « Répertoire, read on the page » (76 pieces), « press of the day, read on the
-  page » (13), « announced in the press of the day; the opening not checked » (1), « provisional, press check
+- `status` is one of five texts: « Répertoire, read on the page » (74 pieces), « press of the day, read on the
+  page » (15), « announced in the press of the day; the opening not checked » (1), « provisional, press check
   pending » (1), « year of the adjoining section » (7).
 - `length_km` is the table's length of the piece: half the sum of the two carriageways where the road is divided.
   It is **not** the length of `lines` (both carriageways are drawn). To state the length of the network at a date,
@@ -294,7 +310,7 @@ The strings are approved texts of the video: show them unchanged, with the note.
 (but for a `year_source` that the table leaves without French, which is shown as it is: none today), and of the
 names of the 12 `sections` that are not the Répertoire's (their ids are not of the form « A », the route, « - », a
 number: `A540`, `R132-3`, `R132-4`, `R335-1`, `RIV-15`, `RIV-20`, `RIV-132`, `VM-1a`, `VM-1b`, `VM-2`, `VM-3`,
-`VM-4`; the table's own descriptions, in English; the French keeps the id in brackets). 37 texts. The names of the
+`VM-4`; the table's own descriptions, in English; the French keeps the id in brackets). 38 texts. The names of the
 Répertoire's own sections are its words, in French, and are not in it.
 
 ## 4. `outlines.json` (coarse, first load) and `outlines_fine.json` (from `prep_outlines.py`)

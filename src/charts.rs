@@ -1408,7 +1408,8 @@ mod tests {
         assert_eq!(chart.x_of(&l, 2025.0), l.w - l.pad_r);
         assert_eq!(chart.year_at(&l, chart.x_of(&l, 1958.0) + 1.0), 1958);
         assert_eq!(chart.year_at(&l, 0.0), 1899);
-        assert_eq!(chart.ticks.len(), 36);
+        // W17: 37 ticks since the Métropolitaine is listed from 1960 in the application (it shared 1959 with the last streetcars)
+        assert_eq!(chart.ticks.len(), 37);
         let h = chart.hover(&l, 1967).unwrap();
         assert_eq!(h.rows.len(), 4);
         assert_eq!(h.rows[0].label, "the 82 together");
